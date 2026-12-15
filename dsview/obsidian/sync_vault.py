@@ -1,10 +1,16 @@
 import asyncio
 import logging
 import subprocess
+from contextlib import contextmanager
 from functools import wraps
 from pathlib import Path
 
+from sqlmodel import Session
+
+from dsview import db
 from dsview.config import lazy, load_obsidian_config
+from dsview.db.query import get_last_vault_commit
+from dsview.db.schemas import VaultCommit
 
 config = lazy(load_obsidian_config)
 logger = logging.getLogger(__name__)
@@ -22,7 +28,9 @@ class CommandFailed(Exception):
         )
 
 
-def run_cmd(cmd: list[str], cmd_label: str, ignore_error: bool = False, **cmd_kwargs):
+def run_cmd(
+    cmd: list[str], cmd_label: str, ignore_error: bool = False, **cmd_kwargs
+) -> str | None:
     try:
         result = subprocess.run(
             cmd,
@@ -33,6 +41,7 @@ def run_cmd(cmd: list[str], cmd_label: str, ignore_error: bool = False, **cmd_kw
         )
         logger.info("Command '%s' ran successfully", cmd_label)
         logger.debug("with stdout : %s", result.stdout)
+        return result.stdout
 
     except subprocess.CalledProcessError as e:
         logger.error("Failed to run command '%s' with stderr : %s", cmd_label, e.stderr)
@@ -77,19 +86,62 @@ def pull_changes():
     run_cmd(["git", "pull"], "Pull vault", cwd=config.vault_path)
 
 
-def upload_changes(commit_message: str):
-    run_cmd(["git", "add", "."], "Adding changes", cwd=config.vault_path)
-    run_cmd(
-        ["git", "commit", "-am", commit_message],
-        "Commit changes",
-        cwd=config.vault_path,
-    )
+def get_vault_head() -> str:
+    return run_cmd(
+        ["git", "rev-parse", "HEAD"], "Get vault HEAD", cwd=config.vault_path
+    ).strip()
 
-    run_cmd(
-        ["git", "push", config.github_vault.url, "main"],
-        "Push changes",
-        cwd=config.vault_path,
+
+def get_vault_changes() -> list[str]:
+    """Uncommitted changes in the vault working tree, one porcelain line per file."""
+    status = run_cmd(
+        ["git", "status", "--porcelain"], "Vault status", cwd=config.vault_path
     )
+    return status.splitlines()
+
+
+def upload_changes(commit_message: str):
+    # Committing a clean tree makes git exit non-zero, so only push actual changes
+    if get_vault_changes():
+        run_cmd(["git", "add", "."], "Adding changes", cwd=config.vault_path)
+        run_cmd(
+            ["git", "commit", "-m", commit_message],
+            "Commit changes",
+            cwd=config.vault_path,
+        )
+
+        run_cmd(
+            ["git", "push", config.github_vault.url, "main"],
+            "Push changes",
+            cwd=config.vault_path,
+        )
+
+    record_vault_commit(get_vault_head())
+
+
+def record_vault_commit(sha: str):
+    """Record `sha` as the vault commit matching the DB, unless it already is."""
+    with Session(db.engine) as session:
+        last_commit = get_last_vault_commit(session)
+
+        if last_commit is None or last_commit.sha != sha:
+            session.add(VaultCommit(sha=sha))
+            session.commit()
+
+
+@contextmanager
+def synced_vault(commit_message: str):
+    """Pull before and push (recording the commit) after a block writing the vault.
+
+    The push is skipped when the block raises, like `api_sync_vault`.
+    """
+    if config.github_vault.repository is None:
+        yield
+        return
+
+    pull_changes()
+    yield
+    upload_changes(commit_message)
 
 
 async def async_pull_changes():

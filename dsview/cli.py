@@ -10,12 +10,18 @@ from dotenv import load_dotenv
 from sqlmodel import Session
 
 from dsview import db
-from dsview.config import load_postgres_config, setup_logger
+from dsview.config import MissingDirectory, load_postgres_config, setup_logger
 from dsview.db import schemas
-from dsview.db.query import get_content_list, get_failed_ingestions, get_topic_list
+from dsview.db.init_db import init_db as init_database
+from dsview.db.query import (
+    get_content_list,
+    get_failed_ingestions,
+    get_last_vault_commit,
+    get_topic_list,
+)
 from dsview.db.schemas.extraction_schema import ExtractionResult
 from dsview.evaluation.cli import evaluate_app
-from dsview.obsidian.sync_vault import run_cmd
+from dsview.obsidian.sync_vault import run_cmd, synced_vault
 from dsview.obsidian.write_notes import (
     write_content_note,
     write_topic_note,
@@ -34,7 +40,11 @@ app = typer.Typer(
 def cli_setup():
     # Runs before any command (but not for --help), so a bare `dsview --help`
     # works without CONF_DIR or database environment variables.
-    setup_logger(enable_logfire=True, service_name="dsview_cli")
+    try:
+        setup_logger(enable_logfire=True, service_name="dsview_cli")
+    except MissingDirectory as error:
+        typer.echo(f"Error: {error}", err=True)
+        raise typer.Exit(code=1)
 
 
 app.add_typer(evaluate_app, name="evaluate")
@@ -97,6 +107,18 @@ def backup():
     logger.info("Backup written to %s", output_file)
 
 
+@app.command(help="Create the database schemas and tables if they do not exist")
+def init_db():
+    """
+    One-time (idempotent) database initialisation.
+
+    Creates the content/extraction/labels schemas and every table if they are
+    missing. Safe to re-run - existing objects are left untouched. Run this on
+    a fresh database before the first ingestion.
+    """
+    init_database()
+
+
 @app.command(help="Ingest a single piece of content from a URL or link")
 @logfire.instrument("Manual ingestion")
 def ingest(
@@ -127,7 +149,7 @@ def ingest(
         relevance=relevance,
         source=source,
     )
-    with Session(db.engine) as session:
+    with synced_vault(f"Ingest {link}"), Session(db.engine) as session:
         ingest_pipeline.ingest_content(content, session)
 
 
@@ -147,18 +169,19 @@ def retry_failed(
     if ignore is None:
         ignore = ["WebRequestFailure"]
 
-    with Session(db.engine) as session:
-        ingest_pipeline = IngestPipeline(rebuild_mode=True)
+    with synced_vault("Retry failed ingestions"):
+        with Session(db.engine) as session:
+            ingest_pipeline = IngestPipeline(rebuild_mode=True)
 
-        content_list = get_failed_ingestions(session, ignore_errors=ignore)
+            content_list = get_failed_ingestions(session, ignore_errors=ignore)
 
-        n_failed_content = len(content_list)
-        logfire.info(f"Found {n_failed_content} failed ingestions")
+            n_failed_content = len(content_list)
+            logfire.info(f"Found {n_failed_content} failed ingestions")
 
-    schemas.drop_tables([schemas.FailedIngestion], db.engine, reset=True)
+        schemas.drop_tables([schemas.FailedIngestion], db.engine, reset=True)
 
-    with Session(db.engine) as session:
-        ingest_pipeline.ingest_content_list(content_list, session)
+        with Session(db.engine) as session:
+            ingest_pipeline.ingest_content_list(content_list, session)
 
 
 @app.command(help="Rebuild content processing for a range of content IDs")
@@ -177,7 +200,10 @@ def rebuild(
 
     ingest_pipeline = IngestPipeline(rebuild_mode=True)
 
-    with Session(db.engine) as session:
+    with (
+        synced_vault(f"Rebuild content {start} to {end}"),
+        Session(db.engine) as session,
+    ):
         content_list = get_content_list(
             session,
             start_id=start,
@@ -220,7 +246,7 @@ def regen_vault():
     Regenerate the entire Obsidian vault from the database.
     This creates fresh notes for all content and topic pages.
     """
-    with Session(db.engine) as session:
+    with synced_vault("Regenerate vault"), Session(db.engine) as session:
         content_list = get_content_list(session)
         missing_extraction_count = regen_content_notes(content_list, session)
 
@@ -243,11 +269,12 @@ def check_vault_sync(
     details: str = typer.Option(
         None,
         help="Print every discrepancy for a single category "
-        "(missing_note, orphan_file, missing_edge, extra_edge, unreadable_note)",
+        "(missing_note, orphan_file, missing_edge, extra_edge, unreadable_note, "
+        "stale_commit, uncommitted_changes)",
     ),
     kind: str = typer.Option(
         None,
-        help="Restrict --details to one kind of node (content, topic, relation)",
+        help="Restrict --details to one kind (content, topic, relation, git)",
     ),
     output: Path = typer.Option(
         None,
@@ -442,6 +469,16 @@ def restore_db(
     )
 
     logger.info("Database restored from %s", dump_file)
+
+    with Session(db.engine) as session:
+        vault_commit = get_last_vault_commit(session)
+
+    if vault_commit is None:
+        logger.warning("No vault commit recorded in this backup")
+    else:
+        logger.info(
+            "Check out vault commit %s to match this database state", vault_commit.sha
+        )
 
 
 @app.command(help="Export extraction results as a graph")

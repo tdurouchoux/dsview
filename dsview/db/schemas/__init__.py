@@ -1,4 +1,4 @@
-from .content_schema import FailedIngestion, InputContent
+from .content_schema import FailedIngestion, InputContent, VaultCommit
 from .extraction_schema import (
     ContentTopicRelation,
     ERComparison,
@@ -36,5 +36,6 @@ __all__ = [
     "TagLabels",
     "TitleLabels",
     "TopicsLabels",
+    "VaultCommit",
     "drop_tables",
 ]

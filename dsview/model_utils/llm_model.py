@@ -1,11 +1,9 @@
-import os
 from functools import reduce
-from pathlib import Path
 
 from dotenv import load_dotenv
 from pydantic import BaseModel
 
-from dsview.config import ModelConfig, lazy_model_config
+from dsview.config import ModelConfig, get_prompt_dir, lazy_model_config
 
 from .get_model_provider import get_model_provider
 
@@ -20,7 +18,7 @@ class MissingPromptFile(Exception):
             self,
             (
                 f"Prompt file '{prompt_filename}' is missing "
-                f"from prompt directory : {os.getenv('PROMPT_DIR')}."
+                f"from prompt directory : {get_prompt_dir().resolve()}."
             ),
         )
 
@@ -30,7 +28,7 @@ def coalesce(*args):
 
 
 def get_prompt(prompt_filename: str) -> str:
-    prompt_file = Path(os.getenv("PROMPT_DIR")) / prompt_filename
+    prompt_file = get_prompt_dir() / prompt_filename
 
     if not prompt_file.exists():
         raise MissingPromptFile(prompt_filename)
