@@ -473,12 +473,12 @@ def restore_db(
     with Session(db.engine) as session:
         vault_commit = get_last_vault_commit(session)
 
-    if vault_commit is None:
-        logger.warning("No vault commit recorded in this backup")
-    else:
-        logger.info(
-            "Check out vault commit %s to match this database state", vault_commit.sha
-        )
+    # The vault is rebuilt from the DB, the recorded commit is only a reference
+    logger.info(
+        "Last vault commit pushed from this backup : %s. Run regen-vault to "
+        "rebuild the vault from the restored database.",
+        vault_commit.sha if vault_commit is not None else "none recorded",
+    )
 
 
 @app.command(help="Export extraction results as a graph")

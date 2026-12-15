@@ -3,6 +3,7 @@ import time
 
 import pytest
 from conftest import git
+from sqlalchemy.exc import OperationalError
 from sqlmodel import select
 
 from dsview.config import GithubVault, ObsidianConfig
@@ -114,3 +115,15 @@ def test_synced_vault_is_noop_without_repository(vault, monkeypatch):
         pass
 
     assert calls == []
+
+
+def test_failed_recording_does_not_fail_the_push(git_vault, session, monkeypatch):
+    def broken_query(session):
+        raise OperationalError("SELECT", {}, Exception("no such table"))
+
+    monkeypatch.setattr(sync_vault, "get_last_vault_commit", broken_query)
+    (git_vault / "note.md").write_text("new note")
+
+    sync_vault.upload_changes("Add note")
+
+    assert _remote_head(git_vault) == sync_vault.get_vault_head()

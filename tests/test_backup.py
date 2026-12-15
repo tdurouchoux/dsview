@@ -157,7 +157,7 @@ def test_restore_db_logs_recorded_vault_commit(
     with caplog.at_level("INFO", logger=cli.logger.name):
         cli.restore_db(backup_file=str(dump_file), backup_dir=str(tmp_path))
 
-    assert "Check out vault commit " + "a" * 40 in caplog.text
+    assert "Last vault commit pushed from this backup : " + "a" * 40 in caplog.text
 
 
 def test_restore_db_aborts_when_not_confirmed(

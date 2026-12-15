@@ -5,6 +5,7 @@ from contextlib import contextmanager
 from functools import wraps
 from pathlib import Path
 
+from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import Session
 
 from dsview import db
@@ -120,13 +121,20 @@ def upload_changes(commit_message: str):
 
 
 def record_vault_commit(sha: str):
-    """Record `sha` as the vault commit matching the DB, unless it already is."""
-    with Session(db.engine) as session:
-        last_commit = get_last_vault_commit(session)
+    """Record `sha` as the last vault commit pushed from the DB, unless it already is.
 
-        if last_commit is None or last_commit.sha != sha:
-            session.add(VaultCommit(sha=sha))
-            session.commit()
+    Bookkeeping only (the DB stays the source of truth), so a failure is logged
+    rather than failing the push or the request behind it.
+    """
+    try:
+        with Session(db.engine) as session:
+            last_commit = get_last_vault_commit(session)
+
+            if last_commit is None or last_commit.sha != sha:
+                session.add(VaultCommit(sha=sha))
+                session.commit()
+    except SQLAlchemyError:
+        logger.exception("Failed to record vault commit %s", sha)
 
 
 @contextmanager

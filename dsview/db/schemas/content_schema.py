@@ -66,10 +66,11 @@ class FailedIngestion(SQLModel, table=True):
 
 
 class VaultCommit(SQLModel, table=True):
-    """Vault git commit the database state corresponds to, one row per push.
+    """Vault git commit pushed from the database, one row per push.
 
-    The latest row is the current pairing; since it lives in Postgres, every
-    pg_dump backup also records which vault commit to check out alongside it.
+    Bookkeeping only: the vault is derived from the DB (`regen-vault`), this just
+    logs which commit was last published from it, so `check-vault-sync` can flag
+    a vault that moved without the DB knowing.
     """
 
     __tablename__ = "vaultcommit"
