@@ -2,10 +2,12 @@ import asyncio
 import time
 
 import pytest
+import typer
 from conftest import git
 from sqlalchemy.exc import OperationalError
 from sqlmodel import select
 
+from dsview import cli
 from dsview.config import GithubVault, ObsidianConfig
 from dsview.db.schemas import VaultCommit
 from dsview.obsidian import sync_vault
@@ -115,6 +117,49 @@ def test_synced_vault_is_noop_without_repository(vault, monkeypatch):
         pass
 
     assert calls == []
+
+
+# --- dsview init-vault ----------------------------------------------------------
+
+
+def _vault_config(vault_path, repository, monkeypatch):
+    config = ObsidianConfig(
+        vault_path=vault_path,
+        github_vault=GithubVault(
+            repository=repository,
+            username="me",
+            email="me@example.com",
+            token=None,
+        ),
+    )
+    monkeypatch.setattr(sync_vault, "config", config)
+    monkeypatch.setattr(cli, "vault_config", config)
+
+
+def test_init_vault_clones_missing_vault(git_vault, tmp_path, monkeypatch):
+    clone_path = tmp_path / "cloned_vault"
+    _vault_config(clone_path, "example.com/vault", monkeypatch)
+
+    cli.init_vault()
+
+    assert (clone_path / "README.md").read_text() == "vault"
+    assert git(clone_path, "config", "user.email").strip() == "me@example.com"
+
+
+def test_init_vault_leaves_existing_vault_alone(vault, monkeypatch):
+    _vault_config(vault, "example.com/vault", monkeypatch)
+    monkeypatch.setattr(sync_vault, "clone_vault", lambda: pytest.fail("cloned"))
+
+    cli.init_vault()
+
+
+def test_init_vault_without_repository_fails(tmp_path, monkeypatch):
+    _vault_config(tmp_path / "vault", None, monkeypatch)
+
+    with pytest.raises(typer.Exit):
+        cli.init_vault()
+
+    assert not (tmp_path / "vault").exists()
 
 
 def test_failed_recording_does_not_fail_the_push(git_vault, session, monkeypatch):

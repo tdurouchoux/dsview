@@ -21,6 +21,8 @@ from dsview.db.query import (
 )
 from dsview.db.schemas.extraction_schema import ExtractionResult
 from dsview.evaluation.cli import evaluate_app
+from dsview.obsidian.sync_vault import config as vault_config
+from dsview.obsidian.sync_vault import init_vault as init_obsidian_vault
 from dsview.obsidian.sync_vault import run_cmd, synced_vault
 from dsview.obsidian.write_notes import (
     write_content_note,
@@ -117,6 +119,28 @@ def init_db():
     a fresh database before the first ingestion.
     """
     init_database()
+
+
+@app.command(help="Clone the Obsidian vault from GitHub, unless it already exists")
+def init_vault():
+    """
+    Clone the GitHub vault repository to the configured vault path (and set the
+    git identity used for commits). Does nothing if the vault path already exists.
+    """
+    if vault_config.vault_path.exists():
+        logger.info("Vault already exists at %s", vault_config.vault_path.resolve())
+        return
+
+    if vault_config.github_vault.repository is None:
+        typer.echo(
+            "Error: no vault repository configured, set VAULT_REPOSITORY "
+            "(and GITHUB_USERNAME, GITHUB_USER_EMAIL, GITHUB_TOKEN) to clone it.",
+            err=True,
+        )
+        raise typer.Exit(code=1)
+
+    init_obsidian_vault()
+    logger.info("Vault cloned to %s", vault_config.vault_path.resolve())
 
 
 @app.command(help="Ingest a single piece of content from a URL or link")
