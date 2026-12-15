@@ -20,6 +20,7 @@ from dsview.obsidian.write_notes import (
     update_content_note_metadata,
     update_topic_note,
     write_and_update_topic_list_notes,
+    write_content_note,
     write_topic_note,
 )
 
@@ -33,7 +34,7 @@ def topic(session: Session) -> ExtractionTopic:
     session.add(extraction_topic)
     session.commit()
 
-    write_topic_note(extraction_topic)
+    write_topic_note(extraction_topic, session)
 
     return extraction_topic
 
@@ -87,7 +88,7 @@ def test_renamed_topic_note_moves_and_content_embeds_follow(session, vault, topi
     link_content(session, topic, "Title A", ["Pandas", "BigQuery"])
     rename(session, topic, "Google BigQuery", "Tool")
 
-    update_topic_note(topic, "BigQuery", "Platform")
+    update_topic_note(topic, "BigQuery", "Platform", session)
 
     assert not get_topic_path("BigQuery", "Platform").exists()
     assert get_topic_path("Google BigQuery", "Tool").exists()
@@ -104,7 +105,7 @@ def test_merge_keeping_name_and_type_rewrites_the_note_in_place(session, vault, 
     topic.description = "a merged warehouse"
     session.commit()
 
-    update_topic_note(topic, "BigQuery", "Platform")
+    update_topic_note(topic, "BigQuery", "Platform", session)
 
     note_path = get_topic_path("BigQuery", "Platform")
     assert note_path.exists()
@@ -116,7 +117,7 @@ def test_missing_content_note_is_skipped(session, vault, topic):
     get_content_path("Title A", "Blog post").unlink()
     rename(session, topic, "Google BigQuery", "Tool")
 
-    update_topic_note(topic, "BigQuery", "Platform")
+    update_topic_note(topic, "BigQuery", "Platform", session)
 
     # the ingestion is not aborted, and the renamed topic note is still written
     assert get_topic_path("Google BigQuery", "Tool").exists()
@@ -134,7 +135,7 @@ def test_merged_topic_is_updated_even_once_the_session_is_flushed(
     # the commit above flushed, so inspect(topic).modified is False: routing must
     # come from the merge list, not from ORM state
     write_and_update_topic_list_notes(
-        [topic], [TopicMerge(topic.id, "BigQuery", "Platform")]
+        [topic], [TopicMerge(topic.id, "BigQuery", "Platform")], session
     )
 
     assert not get_topic_path("BigQuery", "Platform").exists()
@@ -146,7 +147,7 @@ def test_unmerged_topic_is_only_written(session, vault, topic):
     content = link_content(session, topic, "Title A", ["BigQuery"])
     note_before = get_content_path("Title A", "Blog post").read_text()
 
-    write_and_update_topic_list_notes([topic], [])
+    write_and_update_topic_list_notes([topic], [], session)
 
     assert get_topic_path("BigQuery", "Platform").exists()
     assert get_content_path("Title A", "Blog post").read_text() == note_before
@@ -198,3 +199,65 @@ def test_update_content_note_metadata_skips_missing_note(session, vault, topic):
     update_content_note_metadata(content, extraction_result)
 
     assert not get_content_path("Title A", "Blog post").exists()
+
+
+# --- creation dates (frontmatter `date`, read by Quartz) -----------------------
+
+
+def test_content_note_date_is_its_upload_date(session, vault):
+    content = InputContent(link="https://example.com/a", upload_date=date(2025, 3, 4))
+    session.add(content)
+    session.commit()
+    extraction_result = ExtractionResult(
+        content_id=content.id,
+        title="Title A",
+        content_type="Blog post",
+        summary="summary",
+        embedding=None,
+    )
+
+    write_content_note(content, extraction_result)
+
+    note = frontmatter.load(get_content_path("Title A", "Blog post"))
+    assert note["date"] == "2025-03-04"
+
+
+def test_topic_note_date_is_its_earliest_content_upload_date(session, vault, topic):
+    later = link_content(session, topic, "Title A", ["BigQuery"])
+    earlier = link_content(session, topic, "Title B", ["BigQuery"])
+    later.upload_date = date(2026, 5, 1)
+    earlier.upload_date = date(2025, 2, 1)
+    session.commit()
+
+    write_topic_note(topic, session)
+
+    note = frontmatter.load(get_topic_path("BigQuery", "Platform"))
+    assert note["date"] == "2025-02-01"
+
+
+def test_topic_note_date_sees_relation_not_yet_committed(session, vault, topic):
+    # during ingestion the notes are written before the extraction is committed
+    content = InputContent(link="https://example.com/new", upload_date=date(2025, 7, 8))
+    session.add(content)
+    session.commit()
+    session.add(
+        ExtractionResult(
+            content_id=content.id,
+            title="New",
+            content_type="Blog post",
+            summary="summary",
+            embedding=None,
+        )
+    )
+    session.add(ContentTopicRelation(content_id=content.id, topic_id=topic.id))
+
+    write_and_update_topic_list_notes([topic], [], session)
+
+    note = frontmatter.load(get_topic_path("BigQuery", "Platform"))
+    assert note["date"] == "2025-07-08"
+
+
+def test_topic_without_content_has_no_date(session, vault, topic):
+    note = frontmatter.load(get_topic_path("BigQuery", "Platform"))
+
+    assert "date" not in note.metadata

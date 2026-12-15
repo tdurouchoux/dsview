@@ -259,7 +259,7 @@ def regen_vault():
         topic_list = get_topic_list(session)
 
         for topic in topic_list:
-            write_topic_note(topic)
+            write_topic_note(topic, session)
 
 
 @app.command(

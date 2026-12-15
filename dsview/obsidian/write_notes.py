@@ -5,7 +5,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import frontmatter
+from sqlmodel import Session
 
+from dsview.db.query import get_topic_min_upload_dates
 from dsview.db.schemas import (
     ExtractionTopic,
     InputContent,
@@ -39,7 +41,7 @@ def write_note(note: frontmatter.Post, note_path: Path):
         frontmatter.dump(note, note_file)
 
 
-def write_topic_note(topic: ExtractionTopic):
+def write_topic_note(topic: ExtractionTopic, session: Session):
     topic_path = get_topic_path(topic.name, topic.type)
 
     # if topic_path.exists():
@@ -48,10 +50,19 @@ def write_topic_note(topic: ExtractionTopic):
     note = frontmatter.Post(topic.description)
     note["type"] = topic.type
 
+    # Creation date for Quartz (frontmatter `date`), so the published date
+    # doesn't depend on when the note was last committed. A topic with no
+    # content has none, and Quartz falls back to git history.
+    creation_date = get_topic_min_upload_dates([topic.id], session).get(topic.id)
+    if creation_date is not None:
+        note["date"] = creation_date.isoformat()
+
     write_note(note, topic_path)
 
 
-def update_topic_note(topic: ExtractionTopic, old_name: str, old_type: str):
+def update_topic_note(
+    topic: ExtractionTopic, old_name: str, old_type: str, session: Session
+):
     """Rewrite the vault after a merge renamed `topic` from (old_name, old_type).
 
     The pre-merge identity is passed in rather than read back from the SQLAlchemy
@@ -68,7 +79,7 @@ def update_topic_note(topic: ExtractionTopic, old_name: str, old_type: str):
     else:
         logger.error("Could not find topic note : %s. Continuing anyway", old_name)
 
-    write_topic_note(topic)
+    write_topic_note(topic, session)
 
     old_topic_link = get_topic_link(old_name, old_type)
     new_topic_link = get_topic_link(topic.name, topic.type)
@@ -95,7 +106,7 @@ def update_topic_note(topic: ExtractionTopic, old_name: str, old_type: str):
 
 
 def write_and_update_topic_list_notes(
-    topics: list[ExtractionTopic], merges: list[TopicMerge]
+    topics: list[ExtractionTopic], merges: list[TopicMerge], session: Session
 ):
     merged_topics = {merge.topic_id: merge for merge in merges}
 
@@ -103,9 +114,9 @@ def write_and_update_topic_list_notes(
         merge = merged_topics.get(topic.id)
 
         if merge is None:
-            write_topic_note(topic)
+            write_topic_note(topic, session)
         else:
-            update_topic_note(topic, merge.old_name, merge.old_type)
+            update_topic_note(topic, merge.old_name, merge.old_type, session)
 
 
 def update_content_note_metadata(
@@ -150,6 +161,8 @@ def write_content_note(content: InputContent, extraction_result: ExtractionResul
 
     note = frontmatter.Post(note_content, **content.get_str_dict())
     note["type"] = "Content"
+    # Creation date for Quartz, see write_topic_note
+    note["date"] = content.upload_date.isoformat()
 
     note["tags"] = [tag.name.replace(" ", "_") for tag in extraction_result.tags]
 
