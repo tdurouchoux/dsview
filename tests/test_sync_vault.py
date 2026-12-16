@@ -76,6 +76,31 @@ def test_upload_changes_without_changes_records_head_once(git_vault, session):
     assert _recorded_shas(session) == [head]
 
 
+def test_upload_changes_pushes_unpushed_commits_on_clean_tree(git_vault, session):
+    """A clean tree that's ahead of the remote must still be pushed (e.g. after a
+    previously failed push), instead of silently doing nothing."""
+    git(git_vault, "commit", "--allow-empty", "-m", "stuck commit")
+    head = sync_vault.get_vault_head()
+
+    sync_vault.upload_changes("nothing new")
+
+    assert _remote_head(git_vault) == head
+    assert _recorded_shas(session) == [head]
+
+
+def test_upload_changes_raises_when_push_fails_on_clean_tree(git_vault, monkeypatch):
+    """A failing push must raise even when the tree is clean, so the error is visible."""
+    git(git_vault, "commit", "--allow-empty", "-m", "stuck commit")
+    monkeypatch.setattr(
+        GithubVault,
+        "url",
+        property(lambda self: "https://user:token@127.0.0.1:1/nope.git"),
+    )
+
+    with pytest.raises(sync_vault.CommandFailed):
+        sync_vault.upload_changes("nothing new")
+
+
 def test_upload_changes_records_head_moved_outside_dsview(git_vault, session):
     sync_vault.upload_changes("first")
     first_head = sync_vault.get_vault_head()
@@ -129,7 +154,7 @@ def _vault_config(vault_path, repository, monkeypatch):
             repository=repository,
             username="me",
             email="me@example.com",
-            token=None,
+            token="dummy" if repository is not None else None,
         ),
     )
     monkeypatch.setattr(sync_vault, "config", config)

@@ -87,7 +87,10 @@ def git_vault(vault, session, tmp_path, monkeypatch):
         ObsidianConfig(
             vault_path=vault,
             github_vault=GithubVault(
-                repository="example.com/vault", username=None, email=None, token=None
+                repository="example.com/vault",
+                username=None,
+                email=None,
+                token="dummy",  # real value unused; `url` is monkeypatched below
             ),
         ),
     )

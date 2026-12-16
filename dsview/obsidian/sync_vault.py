@@ -101,8 +101,18 @@ def get_vault_changes() -> list[str]:
     return status.splitlines()
 
 
+def has_unpushed_commits() -> bool:
+    """True if the vault has local commits not yet on its upstream."""
+    count = run_cmd(
+        ["git", "rev-list", "--count", "@{u}..HEAD"],
+        "Count unpushed commits",
+        cwd=config.vault_path,
+    ).strip()
+    return count != "0"
+
+
 def upload_changes(commit_message: str):
-    # Committing a clean tree makes git exit non-zero, so only push actual changes
+    # Committing a clean tree makes git exit non-zero, so only commit actual changes
     if get_vault_changes():
         run_cmd(["git", "add", "."], "Adding changes", cwd=config.vault_path)
         run_cmd(
@@ -111,6 +121,9 @@ def upload_changes(commit_message: str):
             cwd=config.vault_path,
         )
 
+    # Push whenever we're ahead of the remote, so a previously failed push is
+    # retried (and its error raised) even when the tree is clean
+    if has_unpushed_commits():
         run_cmd(
             ["git", "push", config.github_vault.url, "main"],
             "Push changes",

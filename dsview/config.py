@@ -201,6 +201,13 @@ class GithubVault:
     email: str | None = "${oc.env:GITHUB_USER_EMAIL,null}"
     token: str | None = "${oc.env:GITHUB_TOKEN,null}"
 
+    def __post_init__(self):
+        if self.repository is not None and self.token is None:
+            raise ValueError(
+                "When a github vault is enabled, a github token must be provided."
+                "GITHUB_TOKEN environment variable is not set."
+            )
+
     @property
     def url(self) -> str:
         return (
