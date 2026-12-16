@@ -14,10 +14,32 @@ from omegaconf import MISSING, OmegaConf
 load_dotenv()
 
 
+class MissingDirectory(Exception):
+    def __init__(self, env_var: str, path: Path):
+        super().__init__(
+            f"{env_var} directory not found: '{path.resolve()}'. Run from the "
+            f"repository root, or set {env_var} (environment or .env) to its location."
+        )
+
+
+def _get_directory(env_var: str, default: str) -> Path:
+    """Directory from `env_var`, falling back to `default` (relative to the cwd)."""
+    path = Path(os.getenv(env_var, default))
+
+    if not path.is_dir():
+        raise MissingDirectory(env_var, path)
+
+    return path
+
+
+get_conf_dir: Callable[[], Path] = partial(_get_directory, "CONF_DIR", "config")
+get_prompt_dir: Callable[[], Path] = partial(_get_directory, "PROMPT_DIR", "prompts")
+
+
 @cache
 def load_config(config_class, conf_file: Path):
     default_config = OmegaConf.structured(config_class)
-    file_config = OmegaConf.load(Path(os.getenv("CONF_DIR")) / conf_file)
+    file_config = OmegaConf.load(get_conf_dir() / conf_file)
     merged_config = OmegaConf.merge(default_config, file_config)
 
     return OmegaConf.to_object(merged_config)
@@ -179,6 +201,13 @@ class GithubVault:
     email: str | None = "${oc.env:GITHUB_USER_EMAIL,null}"
     token: str | None = "${oc.env:GITHUB_TOKEN,null}"
 
+    def __post_init__(self):
+        if self.repository is not None and self.token is None:
+            raise ValueError(
+                "When a github vault is enabled, a github token must be provided."
+                "GITHUB_TOKEN environment variable is not set."
+            )
+
     @property
     def url(self) -> str:
         return (
@@ -261,7 +290,7 @@ notification_config: NotificationConfig = lazy(load_notification_config)
 
 
 def setup_logger(enable_logfire: bool = False, service_name: str | None = None):
-    with open(Path(os.getenv("CONF_DIR")) / "logging.yaml") as config_file:
+    with open(get_conf_dir() / "logging.yaml") as config_file:
         logging_config = yaml.safe_load(config_file)
     logging.config.dictConfig(logging_config)
 

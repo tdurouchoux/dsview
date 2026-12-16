@@ -1,4 +1,3 @@
-import os
 from pathlib import Path
 
 import pytest
@@ -12,10 +11,10 @@ TEST_USER_PROMPT = "Who is {input} ?"
 
 
 @pytest.fixture
-def prompt_dir(tmp_path):
+def prompt_dir(tmp_path, monkeypatch):
     prompt_dir = tmp_path / "prompts"
     prompt_dir.mkdir()
-    os.environ["PROMPT_DIR"] = str(prompt_dir.resolve())
+    monkeypatch.setenv("PROMPT_DIR", str(prompt_dir.resolve()))
     return prompt_dir
 
 

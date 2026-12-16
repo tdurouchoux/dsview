@@ -21,7 +21,7 @@ def test_clean_note_title(note_title: str, cleaned_note_title: str):
     assert clean_note_title(note_title) == cleaned_note_title
 
 
-def test_get_topic_link():
+def test_get_topic_link(vault):
     topic_link = get_topic_link("LLM", "Concept")
 
     assert topic_link == "![[topics/Concept/LLM]]"

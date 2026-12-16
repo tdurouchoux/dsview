@@ -6,6 +6,7 @@ from .query_content import (
     get_failed_ingestion,
     get_failed_ingestions,
     get_filtered_content,
+    get_last_vault_commit,
     get_resurfaced_content,
 )
 from .query_extraction import (
@@ -45,6 +46,7 @@ __all__ = [
     "get_failed_ingestions",
     "get_filtered_content",
     "get_labels_data",
+    "get_last_vault_commit",
     "get_random_missing_er_label",
     "get_resurfaced_content",
     "get_topic_by_name",

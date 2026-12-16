@@ -1,14 +1,16 @@
 from datetime import UTC, datetime
 
+from conftest import git
 from sqlalchemy import text
 from sqlmodel import Session
 
-from dsview.db.schemas import InputContent
+from dsview.db.schemas import InputContent, VaultCommit
 from dsview.db.schemas.extraction_schema import ContentTopicRelation
 from dsview.obsidian.check_vault_sync import (
     check_content_notes,
     check_topic_content_relations,
     check_topic_notes,
+    check_vault_commit,
     check_vault_sync,
     format_report,
     render_category_table,
@@ -18,6 +20,7 @@ from dsview.obsidian.obsidian_utils import (
     get_content_path,
     get_topic_link,
     get_topic_path,
+    retrieve_contents_path,
 )
 
 
@@ -280,6 +283,69 @@ def test_check_vault_sync_clean_state_has_no_discrepancies(session, vault):
 
     assert discrepancies == []
     assert stats == {"content_missing_extraction": 0}
+
+
+def test_non_utf8_content_note_is_unreadable_not_a_crash(session, vault):
+    content = _add_content(session, "https://example.com/a")
+    _add_extraction(session, content.id, "Title A", "Blog post")
+    path = get_content_path("Title A", "Blog post")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"\xff\xfe invalid utf-8")
+
+    discrepancies = check_topic_content_relations(session)
+
+    assert [(d.kind, d.category) for d in discrepancies] == [
+        ("relation", "unreadable_note")
+    ]
+
+
+def test_missing_note_directory_lists_no_notes(vault):
+    (vault / "contents").rmdir()
+
+    assert retrieve_contents_path() == []
+
+
+# --- check_vault_commit -------------------------------------------------------
+
+
+def _record_commit(session: Session, sha: str):
+    session.add(VaultCommit(sha=sha))
+    session.commit()
+
+
+def test_vault_commit_skipped_without_git_vault(session, vault):
+    assert check_vault_commit(session) == []
+
+
+def test_recorded_head_and_clean_tree_produce_no_discrepancy(session, git_vault):
+    _record_commit(session, git(git_vault, "rev-parse", "HEAD").strip())
+
+    assert check_vault_commit(session) == []
+
+
+def test_no_recorded_commit_is_stale(session, git_vault):
+    assert [d.category for d in check_vault_commit(session)] == ["stale_commit"]
+
+
+def test_recorded_commit_behind_head_is_stale(session, git_vault):
+    _record_commit(session, git(git_vault, "rev-parse", "HEAD").strip())
+    (git_vault / "manual.md").write_text("edited in obsidian")
+    git(git_vault, "add", ".")
+    git(git_vault, "commit", "-m", "manual edit")
+
+    assert [d.category for d in check_vault_commit(session)] == ["stale_commit"]
+
+
+def test_dirty_working_tree_is_reported(session, git_vault):
+    _record_commit(session, git(git_vault, "rev-parse", "HEAD").strip())
+    (git_vault / "a.md").write_text("a")
+    (git_vault / "b.md").write_text("b")
+
+    discrepancies = check_vault_commit(session)
+
+    assert [(d.kind, d.category, d.entity) for d in discrepancies] == [
+        ("git", "uncommitted_changes", "2 changed file(s)")
+    ]
 
 
 # --- rendering / formatting ---------------------------------------------------

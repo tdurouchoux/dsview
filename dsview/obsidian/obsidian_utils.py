@@ -57,6 +57,9 @@ class InvalidNoteDirectory(Exception):
 def retrieve_notes_path(note_dir: str) -> list[Path]:
     notes_directory = config.vault_path / note_dir
 
+    if not notes_directory.exists():
+        return []
+
     notes_path = []
 
     for sub_directory in notes_directory.iterdir():

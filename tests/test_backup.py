@@ -5,7 +5,9 @@ from pathlib import Path
 import pytest
 import typer
 
+import dsview.db
 from dsview import cli
+from dsview.db.schemas import VaultCommit
 from dsview.obsidian.sync_vault import CommandFailed
 
 
@@ -99,8 +101,15 @@ def test_backup_propagates_command_failure(
         cli.backup()
 
 
+@pytest.fixture
+def restored_db(session, monkeypatch):
+    """In-memory database standing in for the one pg_restore just restored."""
+    monkeypatch.setitem(vars(dsview.db), "engine", session.get_bind())
+    return session
+
+
 def test_restore_db_picks_newest_dump_and_confirms(
-    tmp_path, monkeypatch, fake_pg_config, fake_pg_tools, captured_run_cmd
+    tmp_path, monkeypatch, fake_pg_config, fake_pg_tools, captured_run_cmd, restored_db
 ):
     backup_dir = tmp_path / "backup"
     backup_dir.mkdir()
@@ -128,6 +137,27 @@ def test_restore_db_picks_newest_dump_and_confirms(
     assert str(newer) in cmd
     assert str(older) not in cmd
     assert kwargs["env"]["PGPASSWORD"] == "test_password"
+
+
+def test_restore_db_logs_recorded_vault_commit(
+    tmp_path,
+    monkeypatch,
+    fake_pg_config,
+    fake_pg_tools,
+    captured_run_cmd,
+    restored_db,
+    caplog,
+):
+    dump_file = tmp_path / "dsview.dump"
+    dump_file.write_bytes(b"data")
+    restored_db.add(VaultCommit(sha="a" * 40))
+    restored_db.commit()
+    monkeypatch.setattr(typer, "confirm", lambda *a, **k: True)
+
+    with caplog.at_level("INFO", logger=cli.logger.name):
+        cli.restore_db(backup_file=str(dump_file), backup_dir=str(tmp_path))
+
+    assert "Last vault commit pushed from this backup : " + "a" * 40 in caplog.text
 
 
 def test_restore_db_aborts_when_not_confirmed(

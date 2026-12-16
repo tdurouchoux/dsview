@@ -8,6 +8,7 @@ from ..schemas import (
     ContentTopicRelation,
     FailedIngestion,
     InputContent,
+    VaultCommit,
 )
 
 
@@ -160,3 +161,7 @@ def get_resurfaced_content(
 
 
 # class ContentIndex(DuckDBIndex)
+
+
+def get_last_vault_commit(session: Session) -> VaultCommit | None:
+    return session.exec(select(VaultCommit).order_by(VaultCommit.id.desc())).first()

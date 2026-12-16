@@ -3,7 +3,9 @@ Audit topological coherence between the database (source of truth) and the
 Obsidian vault: for every content/topic row, does the note it implies exist on
 disk, does every note on disk trace back to a DB row, and does every
 content<->topic relation (extraction.contenttopicrelation) show up as the
-matching `![[topics/...]]` embed in the content note?
+matching `![[topics/...]]` embed in the content note? For a git-backed vault, it
+also checks that the vault commit recorded in the DB is the local HEAD and that
+the working tree has nothing uncommitted.
 
 This intentionally only tracks the shape of the note graph (nodes and the
 edges between them) - note text/frontmatter content is out of scope. Path
@@ -20,14 +22,14 @@ import regex as re
 from rich.table import Table
 from sqlmodel import Session, select
 
-from dsview.db.query import get_content_list
+from dsview.db.query import get_content_list, get_last_vault_commit
 from dsview.db.schemas.extraction_schema import (
     ContentTopicRelation,
     ExtractionResult,
     ExtractionTopic,
 )
 
-from . import obsidian_utils
+from . import obsidian_utils, sync_vault
 from .obsidian_utils import (
     clean_note_title,
     get_content_path,
@@ -41,7 +43,7 @@ logger = logging.getLogger(__name__)
 
 @dataclasses.dataclass
 class Discrepancy:
-    kind: str  # "content" | "topic" | "relation"
+    kind: str  # "content" | "topic" | "relation" | "git"
     category: str
     entity: str
     content_id: int | None = None
@@ -143,7 +145,7 @@ def _diff_content_relations(
 
     try:
         actual_embeds = _read_topic_embeds(path, embed_pattern)
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         return [
             Discrepancy(
                 "relation",
@@ -231,14 +233,44 @@ def check_topic_content_relations(session: Session) -> list[Discrepancy]:
     return discrepancies
 
 
+def check_vault_commit(session: Session) -> list[Discrepancy]:
+    if sync_vault.config.github_vault.repository is None:
+        return []  # vault isn't versioned, no commit is ever recorded
+
+    discrepancies = []
+
+    head = sync_vault.get_vault_head()
+    last_commit = get_last_vault_commit(session)
+
+    if last_commit is None or last_commit.sha != head:
+        recorded = last_commit.sha[:7] if last_commit is not None else "none"
+        discrepancies.append(
+            Discrepancy("git", "stale_commit", f"recorded {recorded}, HEAD {head[:7]}")
+        )
+
+    if changes := sync_vault.get_vault_changes():
+        discrepancies.append(
+            Discrepancy("git", "uncommitted_changes", f"{len(changes)} changed file(s)")
+        )
+
+    return discrepancies
+
+
 def check_vault_sync(session: Session) -> tuple[list[Discrepancy], dict]:
     content_discrepancies, missing_extraction_count = check_content_notes(session)
     topic_discrepancies = check_topic_notes(session)
     relation_discrepancies = check_topic_content_relations(session)
+    commit_discrepancies = check_vault_commit(session)
 
     stats = {"content_missing_extraction": missing_extraction_count}
 
-    return content_discrepancies + topic_discrepancies + relation_discrepancies, stats
+    return (
+        content_discrepancies
+        + topic_discrepancies
+        + relation_discrepancies
+        + commit_discrepancies,
+        stats,
+    )
 
 
 CATEGORY_DESCRIPTIONS = {
@@ -247,9 +279,11 @@ CATEGORY_DESCRIPTIONS = {
     "missing_edge": "DB content<->topic relation not reflected as a note embed",
     "extra_edge": "note embeds a topic with no matching DB relation",
     "unreadable_note": "file exists but could not be read",
+    "stale_commit": "vault commit recorded in the DB is not the local HEAD",
+    "uncommitted_changes": "vault working tree has uncommitted changes",
 }
 
-KIND_ORDER = {"content": 0, "topic": 1, "relation": 2}
+KIND_ORDER = {"content": 0, "topic": 1, "relation": 2, "git": 3}
 
 
 def render_summary_table(discrepancies: list[Discrepancy]) -> Table:

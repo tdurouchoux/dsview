@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 from pydantic import HttpUrl, field_serializer
@@ -63,3 +63,19 @@ class FailedIngestion(SQLModel, table=True):
     original_link: str
     error_type: str
     error_message: str
+
+
+class VaultCommit(SQLModel, table=True):
+    """Vault git commit pushed from the database, one row per push.
+
+    Bookkeeping only: the vault is derived from the DB (`regen-vault`), this just
+    logs which commit was last published from it, so `check-vault-sync` can flag
+    a vault that moved without the DB knowing.
+    """
+
+    __tablename__ = "vaultcommit"
+    __table_args__ = {"schema": INPUT_CONTENT_SCHEMA}
+
+    id: int | None = Field(default=None, primary_key=True)
+    sha: str = Field(max_length=40)
+    recorded_at: datetime = Field(default_factory=lambda: datetime.now(UTC))

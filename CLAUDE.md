@@ -89,7 +89,9 @@ access. The DB engine is likewise created on first use (`dsview/db/__init__.py` 
   them at class definition), so importing the extraction models still requires a valid `CONF_DIR`.
   Don't import them at module level from low-level packages (see the deferred imports in
   `db/query/query_topic.py`).
-- Runtime env requirements: `CONF_DIR`/`PROMPT_DIR` for any config/prompt use, `POSTGRES_*` for DB
+- Runtime env requirements: `CONF_DIR`/`PROMPT_DIR` default to `./config` / `./prompts`
+  relative to the cwd (override via env; a missing directory raises `MissingDirectory`, which
+  the CLI prints as a one-line error), `POSTGRES_*` for DB
   access, and the API key for whichever provider `config/model.yaml` declares (e.g.
   `MISTRAL_API_KEY`). `.env` at the repo root is auto-loaded via `python-dotenv`.
 

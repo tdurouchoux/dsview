@@ -9,11 +9,14 @@ from dsview.config import (
     GithubVault,
     GlobalModelConfig,
     LLMProvider,
+    MissingDirectory,
     ModelConfig,
     ModelConfigurationError,
     ModelType,
     NotificationConfig,
     ObsidianConfig,
+    get_conf_dir,
+    get_prompt_dir,
     load_config,
     load_extraction_config,
     load_model_config,
@@ -93,7 +96,32 @@ def generate_config(filename: str, conf_content: str):
         tmp_filepath.unlink()
         CONF_DIR.rmdir()
 
-        os.environ["CONF_DIR"] = curr_conf_dir
+        if curr_conf_dir is None:
+            del os.environ["CONF_DIR"]
+        else:
+            os.environ["CONF_DIR"] = curr_conf_dir
+
+
+def test_conf_dir_defaults_to_config_in_cwd(tmp_path, monkeypatch):
+    monkeypatch.delenv("CONF_DIR", raising=False)
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "config").mkdir()
+
+    assert get_conf_dir() == Path("config")
+
+
+def test_prompt_dir_env_var_overrides_default(tmp_path, monkeypatch):
+    monkeypatch.setenv("PROMPT_DIR", str(tmp_path))
+
+    assert get_prompt_dir() == tmp_path
+
+
+def test_missing_conf_dir_names_the_env_var(tmp_path, monkeypatch):
+    monkeypatch.delenv("CONF_DIR", raising=False)
+    monkeypatch.chdir(tmp_path)
+
+    with pytest.raises(MissingDirectory, match="CONF_DIR"):
+        get_conf_dir()
 
 
 def test_load_config():

@@ -77,13 +77,14 @@ class IngestPipeline:
         content: InputContent,
         extraction_result: ExtractionResult,
         topic_merges: list[TopicMerge],
+        session: Session,
     ):
         logger.info("Writing extraction to Obsidian notes")
 
         # must be done before
         write_notes.write_content_note(content, extraction_result)
         write_notes.write_and_update_topic_list_notes(
-            extraction_result.topics, topic_merges
+            extraction_result.topics, topic_merges, session
         )
 
     def register_content(self, content: InputContent, session: Session) -> InputContent:
@@ -127,6 +128,7 @@ class IngestPipeline:
                 content,
                 extraction_result,
                 topic_merges,
+                session,
             )
 
             logger.info("Ingestion successful.")
