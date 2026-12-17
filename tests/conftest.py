@@ -1,36 +1,18 @@
 import subprocess
 
 import pytest
-from sqlalchemy import ARRAY, event
-from sqlalchemy.ext.compiler import compiles
-from sqlmodel import Session, SQLModel, create_engine
+from sqlmodel import Session, SQLModel
 
 import dsview.db
 import dsview.db.schemas  # registers every table on SQLModel.metadata
 from dsview.config import GithubVault, ObsidianConfig
 from dsview.obsidian import obsidian_utils, sync_vault
 
-POSTGRES_SCHEMAS = ("content", "extraction", "labels")
-
-
-# Embedding columns are Postgres ARRAY(Float) and SQLite has no array binding,
-# so the DDL just needs a renderable type; tests insert a NULL embedding.
-@compiles(ARRAY, "sqlite")
-def _compile_array_sqlite(element, compiler, **kw):
-    return "JSON"
-
 
 @pytest.fixture
-def session():
-    """Throwaway in-memory database with the full schema, for hermetic DB tests."""
-    engine = create_engine("sqlite:///:memory:")
-
-    @event.listens_for(engine, "connect")
-    def attach_schemas(dbapi_connection, connection_record):
-        cursor = dbapi_connection.cursor()
-        for schema in POSTGRES_SCHEMAS:
-            cursor.execute(f"ATTACH DATABASE ':memory:' AS {schema}")
-        cursor.close()
+def session(tmp_path):
+    """Throwaway SQLite database with the full schema, for hermetic DB tests."""
+    engine = dsview.db.create_sqlite_engine(tmp_path / "db")
 
     SQLModel.metadata.create_all(engine)
 

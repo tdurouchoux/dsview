@@ -2,7 +2,9 @@ import importlib.metadata
 import logging
 from datetime import datetime
 
-from sqlalchemy import Index, text
+import numpy as np
+from sqlalchemy import JSON, Index, text
+from sqlalchemy.types import TypeDecorator
 from sqlmodel import ARRAY, Column, Field, Float, Relationship, SQLModel
 
 logger = logging.getLogger(__name__)
@@ -10,6 +12,24 @@ logger = logging.getLogger(__name__)
 __version__ = importlib.metadata.version("dsview")
 
 EXTRACTION_SCHEMA = "extraction"
+
+
+class EmbeddingType(TypeDecorator):
+    """Float array on Postgres, JSON on SQLite which has no array type."""
+
+    impl = ARRAY(Float)
+    cache_ok = True
+
+    def load_dialect_impl(self, dialect):
+        if dialect.name == "sqlite":
+            return dialect.type_descriptor(JSON(none_as_null=True))
+        return dialect.type_descriptor(self.impl)
+
+    def process_bind_param(self, value, dialect):
+        if dialect.name == "sqlite" and isinstance(value, np.ndarray):
+            return value.tolist()
+        return value
+
 
 # TODO Change types as enum ?
 
@@ -69,7 +89,7 @@ class ExtractionTopic(SQLModel, table=True):
     type: str
     name: str
     description: str
-    embedding: list[float] = Field(sa_column=Column(ARRAY(Float)))
+    embedding: list[float] = Field(sa_column=Column(EmbeddingType))
 
     extractions: list["ExtractionResult"] = Relationship(
         back_populates="topics", link_model=ContentTopicRelation
@@ -94,7 +114,7 @@ class ExtractionResult(SQLModel, table=True):
     title: str
     content_type: str
     summary: str
-    embedding: list[float] = Field(sa_column=Column(ARRAY(Float)))
+    embedding: list[float] = Field(sa_column=Column(EmbeddingType))
     extraction_time: datetime = Field(default_factory=datetime.now)
 
     tags: list[ExtractionTag] = Relationship(back_populates="extraction")

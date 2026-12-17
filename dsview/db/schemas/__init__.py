@@ -1,5 +1,11 @@
-from .content_schema import FailedIngestion, InputContent, VaultCommit
+from .content_schema import (
+    INPUT_CONTENT_SCHEMA,
+    FailedIngestion,
+    InputContent,
+    VaultCommit,
+)
 from .extraction_schema import (
+    EXTRACTION_SCHEMA,
     ContentTopicRelation,
     ERComparison,
     ExtractionLink,
@@ -19,8 +25,11 @@ from .labels_schema import (
 )
 from .schema_utils import drop_tables
 
+SCHEMAS = (INPUT_CONTENT_SCHEMA, EXTRACTION_SCHEMA, LABELS_SCHEMA)
+
 __all__ = [
     "LABELS_SCHEMA",
+    "SCHEMAS",
     "ContentTopicRelation",
     "ContentTypeLabels",
     "ERComparison",
