@@ -25,14 +25,15 @@ this guide works unchanged.
 |---------------------------|--------------------------|---------------------------------------------------|-------------------------|
 | Namespace (`$NS`)         | `user-tdurouchoux`       | `metadata.namespace` in the 4 Ingresses (`dsview_deployment.yaml`) | Use your own namespace; set `$NS` and use it in every `kubectl` command. The other resources don't pin a namespace and follow the current context, so keep it consistent. |
 | Host zone (`$ZONE`)       | `lab.sspcloud.fr`        | `spec.rules[].host` and `spec.tls[].hosts` in each Ingress | Use your own DNS zone; the four hosts become `dsview-{ingest,dashboard,labels,mcp}.$ZONE`. They must resolve to your ingress controller and match your TLS certificate. |
-| Image registry/org (`$REG`) | `ghcr.io/tdurouchoux`  | `image:` in all five Deployments/CronJob          | Images are built by GitHub CI to `ghcr.io/tdurouchoux`; keep this unless you mirror them to your own registry (e.g. a private cloud). If the registry is private, add an `imagePullSecret` to each workload. |
+| Image registry/org (`$REG`) | `ghcr.io/tdurouchoux`  | `image:` in the application Deployments and digest CronJob          | Images are built by GitHub CI to `ghcr.io/tdurouchoux`; keep this unless you mirror them to your own registry (e.g. a private cloud). If the registry is private, add an `imagePullSecret` to each workload. |
 | Ingress class             | `nginx`                  | `spec.ingressClassName` in each Ingress           | Match your cluster's ingress controller. |
 | Storage class             | *(default, commented out)* | `spec.storageClassName` in the PVC              | Set to your cloud's block-storage class. |
-| Postgres base image       | `postgres:15-alpine`     | `image:` in the StatefulSet                       | Use an available mirror if Docker Hub is not reachable. |
+| Postgres base image       | `postgres:15-alpine`     | `image:` in the StatefulSet and the backup CronJob (same major version) | Use an available mirror if Docker Hub is not reachable. |
+| S3 storage                | `minio.lab.sspcloud.fr`, bucket `tdurouchoux` | `env` of `dsview_backup_cronjob.yaml`; `backup_s3_policy.json` | Set your own endpoint, region and bucket; keep the bucket and prefix identical in both files. |
 | TLS                       | cluster default          | Ingress `tls` / cert-manager                      | Provide certificates for `$ZONE` (see [Prerequisites](#1-prerequisites)). |
 
 Optional per-environment tuning: the container `resources` (requests/limits), the
-digest CronJob `timeZone`, and `LOGFIRE_ENVIRONMENT` (set to `production` in the
+CronJobs' `timeZone`, and `LOGFIRE_ENVIRONMENT` (set to `production` in the
 manifests).
 
 ```bash
@@ -60,9 +61,10 @@ PostgreSQL database. The full application image reference is `$REG/dsview-<role>
 | Dashboard   | `dsview-dashboard` | Deployment | 2718 | Marimo dashboards. Basic-auth protected. |
 | Labelling   | `dsview-labels` | Deployment  | 8501  | Streamlit, feeds the evaluation datasets. Basic-auth protected. |
 | Digest      | `dsview-digest` | CronJob     | —     | Sends the weekly digest email (Mon 13:30 UTC). |
+| Backup      | `postgres:15-alpine` + `amazon/aws-cli` | CronJob | — | Daily `pg_dump` to S3 (02:30 UTC), keeps the last 7 days. |
 | PostgreSQL  | `postgres:15-alpine` | StatefulSet | 5432 | Backed by a 10 Gi PVC. Database `defaultdb`. |
 
-**Database users.** The API and Dashboard connect as the `postgres` superuser.
+**Database users.** The API, Dashboard and Backup connect as the `postgres` superuser.
 The read-only services (labels, mcp, digest) connect as `dsview_ro`. Both must
 exist before the services can do real work — see
 [Initialise the database](#33-initialise-the-database).
@@ -131,13 +133,14 @@ The keys the manifests read from `dsview-secret` are:
 
 | Key                        | Used by                       |
 |----------------------------|-------------------------------|
-| `POSTGRES_PASSWORD`        | api, dashboard (postgres user) |
+| `POSTGRES_PASSWORD`        | api, dashboard, backup (postgres user) |
 | `POSTGRES_READONLY_PASSWORD` | labels, mcp, digest (`dsview_ro`) |
 | `MISTRAL_API_KEY`          | all services                  |
 | `VAULT_REPOSITORY`         | api                           |
 | `GITHUB_USERNAME` / `GITHUB_USER_EMAIL` / `GITHUB_TOKEN` | api (vault git sync) |
 | `LOGFIRE_TOKEN`            | api, mcp, digest              |
 | `DIGEST_SMTP_USER` / `DIGEST_SMTP_PASSWORD` / `DIGEST_EMAIL_TO` | digest |
+| `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` | backup — long-lived service account, **not** the temporary session credentials of an Onyxia service |
 
 Create the secret from the whole file (extra non-secret keys are harmless):
 
@@ -168,19 +171,32 @@ rm /tmp/auth-dashboard
 To call the Ingest API yourself, the header is
 `Authorization: Basic $(echo -n '<username>:<password>' | base64)`.
 
+### 2.3 The S3 access key for the backups
+
+The backup CronJob needs a MinIO access key **without expiry**. Create it with the
+policy in `kubernetes/backup_s3_policy.json`, which limits it to listing, writing
+and deleting the dumps under `dsview/backups/`. It cannot read them back: use your
+own credentials to download a dump.
+
+In the MinIO console, create an access key, enable the option restricting it
+beyond your user policy, and paste the file's content. Then set `AWS_ACCESS_KEY_ID` /
+`AWS_SECRET_ACCESS_KEY` in `.env` and update `dsview-secret` (see
+[2.1](#21-the-base-dsview-secret)).
+
 ---
 
 ## 3. Deploy (first time)
 
 ### 3.1 Apply the manifests
 
-`dsview_deployment.yaml` contains everything except the CronJob — the
+`dsview_deployment.yaml` contains everything except the CronJobs — the
 ServiceAccount, ConfigMap, PVC, PostgreSQL StatefulSet + Service, the four
 application Deployments + Services, and the four Ingresses.
 
 ```bash
 kubectl apply -f kubernetes/dsview_deployment.yaml
 kubectl apply -f kubernetes/dsview_digest_cronjob.yaml
+kubectl apply -f kubernetes/dsview_backup_cronjob.yaml
 ```
 
 ### 3.2 Wait for the pods
@@ -326,39 +342,92 @@ Then watch the API logs (`kubectl logs -n "$NS" deploy/dsview-api -f`) and check
 
 ## 5. Day-2 operations
 
-### Backup / restore
+### Daily S3 backup
 
-Use the CLI tooling — `dsview backup` and `dsview restore-db`. Both shell out to
-`pg_dump` / `pg_restore`, so install the client tools on the machine that runs the
-command (they are not in the application images):
+The `dsview-backup` CronJob (`kubernetes/dsview_backup_cronjob.yaml`) runs every
+day at 02:30 UTC:
+
+1. it dumps the whole database with `pg_dump`;
+2. it uploads the dump to `s3://tdurouchoux/dsview/backups/dsview_<UTC timestamp>.dump`;
+3. it deletes the backups older than the last 7 calendar days (today included).
+
+Nothing is deleted when the dump or the upload fails. The bucket, prefix and
+retention are set in the manifest's `env`, the time in `spec.schedule`.
 
 ```bash
-sudo apt-get install postgresql-client
+# Check the last runs
+kubectl get cronjob dsview-backup -n "$NS"
+kubectl get jobs -n "$NS" | grep dsview-backup
+
+# Run a backup on demand, e.g. before a schema change
+kubectl create job -n "$NS" --from=cronjob/dsview-backup dsview-backup-manual
+kubectl logs -n "$NS" job/dsview-backup-manual --all-containers -f
+kubectl delete job -n "$NS" dsview-backup-manual   # frees the name for the next time
+
+# List the backups (with your own S3 credentials)
+aws s3 ls s3://tdurouchoux/dsview/backups/
 ```
 
-Run them from your workstation against the cluster database via a port-forward —
-the dump lands in `./backup/` on your machine:
+### Restore a backup
+
+> **Destructive**: everything written since the backup is lost. Run a backup on
+> demand first if the current database is still readable.
+
+The restore runs inside the database pod, whose `pg_restore` matches the server
+version.
+
+1. Download the backup with your own S3 credentials (the CronJob's key cannot read
+   the dumps) and copy it to the database pod:
+   ```bash
+   aws s3 cp s3://tdurouchoux/dsview/backups/<file>.dump ./backup/
+   kubectl cp ./backup/<file>.dump "$NS/dsview-postgres-0":/tmp/restore.dump
+   ```
+2. Stop the services, so that nothing reads or writes during the restore:
+   ```bash
+   kubectl scale deployment -n "$NS" --replicas=0 \
+     dsview-api dsview-dashboard dsview-labels dsview-mcp
+   ```
+3. Restore. `--single-transaction` makes it all-or-nothing: on error, the database
+   is left as it was.
+   ```bash
+   kubectl exec -n "$NS" dsview-postgres-0 -- \
+     pg_restore -U postgres -d defaultdb --clean --if-exists \
+     --no-owner --no-privileges --single-transaction /tmp/restore.dump
+   ```
+4. Re-run `create_readonly_user.sql` as in
+   [3.3a](#33-initialise-the-database). **Do not skip it**: the restore recreates the
+   schemas without their privileges, so `dsview_ro` (labels, mcp, digest) loses its
+   access. On a fresh database, this also creates the user.
+5. Restart the services and clean up:
+   ```bash
+   kubectl scale deployment -n "$NS" --replicas=1 \
+     dsview-api dsview-dashboard dsview-labels dsview-mcp
+   kubectl exec -n "$NS" dsview-postgres-0 -- rm /tmp/restore.dump
+   ```
+6. Check the result as in [3.4](#34-verify). The Obsidian vault is not part of the
+   backup: run `dsview regen-vault` to realign it with the restored database.
+
+### Backup / restore from a workstation
+
+`dsview backup` and `dsview restore-db` do the same against a local `./backup/`
+directory, through a port-forward. They need the PostgreSQL client tools
+(`sudo apt-get install postgresql-client`), which are not in the application images.
 
 ```bash
 kubectl port-forward -n "$NS" svc/dsview-postgres 5432:5432 &
-CONF_DIR=./config POSTGRES_HOST=127.0.0.1 POSTGRES_USER=postgres \
-  POSTGRES_PASSWORD='<postgres password>' uv run dsview backup
+export CONF_DIR=./config POSTGRES_HOST=127.0.0.1 POSTGRES_USER=postgres \
+  POSTGRES_PASSWORD='<postgres password>'
+
+uv run dsview backup
+# Destructive, prompts to confirm. Uses the most recent ./backup/*.dump by default
+uv run dsview restore-db --backup-file ./backup/<file>.dump
 ```
 
-Restore is **destructive** (it drops and recreates objects and prompts to
-confirm). It uses the most recent `*.dump` in `./backup/` by default:
-
-```bash
-CONF_DIR=./config POSTGRES_HOST=127.0.0.1 POSTGRES_USER=postgres \
-  POSTGRES_PASSWORD='<postgres password>' uv run dsview restore-db
-# or pin a specific dump:
-#   ... uv run dsview restore-db --backup-file ./backup/dsview_20260101_120000.dump
-```
-
-> Fully in-cluster alternative (no workstation): the database pod carries its own
-> tools, so you can `kubectl exec -n "$NS" dsview-postgres-0 -- pg_dump
-> -U postgres -d defaultdb -Fc -f /tmp/dsview.dump` and `kubectl cp` the file out
-> (and `pg_restore ... /tmp/dsview.dump` the reverse).
+`restore-db` replaces steps 3 and 4 above: it restores in a single transaction and
+re-grants their access to the `dsview_ro` / `dsview` users that already exist. Run it
+from the repo root, with the services stopped (steps 2 and 5). On a fresh database
+the users do not exist yet: create them afterwards as in
+[3.3a](#33-initialise-the-database).
 
 ### Trigger the digest manually
 
@@ -375,6 +444,7 @@ kubectl logs -n "$NS" job/dsview-digest-manual -f
 ```bash
 kubectl delete -f kubernetes/dsview_deployment.yaml
 kubectl delete -f kubernetes/dsview_digest_cronjob.yaml
+kubectl delete -f kubernetes/dsview_backup_cronjob.yaml
 
 # Secrets
 kubectl delete secret dsview-secret basic-auth-dsview-ingest basic-auth-dsview-dashboard -n "$NS"
@@ -399,6 +469,7 @@ Add `--ignore-not-found=true` to the `delete` commands to make them idempotent.
 | TLS errors / no certificate | No default cert for the Ingress hosts. Set up cert-manager or a wildcard `tls.secretName` (see [Prerequisites](#1-prerequisites)). |
 | `ImagePullBackOff` | Images in `$REG` are not pullable (private registry, no mirror) — add an `imagePullSecret`. |
 | Digest email not sent | `DIGEST_SMTP_*` / `DIGEST_EMAIL_TO` missing or wrong in `dsview-secret`; check the CronJob's Job logs. |
+| Backup job fails on upload (`InvalidAccessKeyId`, `AccessDenied`) | `AWS_*` keys in `dsview-secret` are wrong, expired or lack write/delete access to the bucket. |
 
 ---
 

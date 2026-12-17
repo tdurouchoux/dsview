@@ -1,0 +1,140 @@
+---
+# CronJob for the daily database backup to S3.
+#
+# An init container dumps the database to a scratch volume, then the main
+# container uploads the dump and deletes the expired ones. The upload never runs
+# if the dump failed, and nothing is deleted if the upload failed.
+#
+# pg_dump connects as the `postgres` user: it reads the sequences, which
+# `dsview_ro` has no SELECT privilege on. Keep its image on the same major
+# version as the database (dsview_deployment.yaml).
+#
+# Requires `dsview-secret` to also carry AWS_ACCESS_KEY_ID and
+# AWS_SECRET_ACCESS_KEY: long-lived (service account) credentials, not a
+# temporary session.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: dsview-backup
+  labels:
+    app: dsview
+    component: backup
+spec:
+  schedule: "30 2 * * *"
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 3600
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      template:
+        metadata:
+          labels:
+            app: dsview
+            component: backup
+        spec:
+          serviceAccountName: dsview-sa
+          restartPolicy: OnFailure
+          volumes:
+            - name: dump
+              emptyDir: {}
+          initContainers:
+            - name: pg-dump
+              image: postgres:15-alpine
+              # Same options as `dsview backup`, so `dsview restore-db` can restore it
+              command:
+                - pg_dump
+                - -Fc
+                - --no-owner
+                - --no-privileges
+                - --file=/dump/dsview.dump
+              volumeMounts:
+                - name: dump
+                  mountPath: /dump
+              resources:
+                requests:
+                  memory: "128Mi"
+                  cpu: "100m"
+                limits:
+                  memory: "512Mi"
+                  cpu: "1000m"
+              env:
+                - name: PGHOST
+                  valueFrom:
+                    configMapKeyRef:
+                      name: dsview-config
+                      key: POSTGRES_HOST
+                - name: PGPORT
+                  valueFrom:
+                    configMapKeyRef:
+                      name: dsview-config
+                      key: POSTGRES_PORT
+                - name: PGDATABASE
+                  valueFrom:
+                    configMapKeyRef:
+                      name: dsview-config
+                      key: POSTGRES_DB
+                - name: PGUSER
+                  valueFrom:
+                    configMapKeyRef:
+                      name: dsview-config
+                      key: POSTGRES_USER
+                - name: PGPASSWORD
+                  valueFrom:
+                    secretKeyRef:
+                      name: dsview-secret
+                      key: POSTGRES_PASSWORD
+          containers:
+            - name: upload
+              image: amazon/aws-cli:2.44.2
+              command:
+                - /bin/bash
+                - -euo
+                - pipefail
+                - -c
+                - |
+                  aws s3 cp --no-progress /dump/dsview.dump \
+                    "s3://$S3_BUCKET/$S3_PREFIX/dsview_$(date -u +%Y%m%d_%H%M%S).dump"
+
+                  # Backup names sort by date: expire those before the oldest day
+                  # to keep (RETENTION_DAYS calendar days, today included)
+                  oldest=$(date -u -d "$((RETENTION_DAYS - 1)) days ago" +%Y%m%d)
+                  expired=$(aws s3api list-objects-v2 --bucket "$S3_BUCKET" \
+                    --prefix "$S3_PREFIX/dsview_" --output text \
+                    --query "Contents[?Key < '$S3_PREFIX/dsview_$oldest'].Key")
+                  for key in $expired; do
+                    aws s3 rm "s3://$S3_BUCKET/$key"
+                  done
+              volumeMounts:
+                - name: dump
+                  mountPath: /dump
+                  readOnly: true
+              resources:
+                requests:
+                  memory: "128Mi"
+                  cpu: "100m"
+                limits:
+                  memory: "512Mi"
+                  cpu: "1000m"
+              env:
+                - name: S3_BUCKET
+                  value: tdurouchoux
+                - name: S3_PREFIX
+                  value: dsview/backups
+                - name: RETENTION_DAYS
+                  value: "7"
+                - name: AWS_ENDPOINT_URL
+                  value: https://minio.lab.sspcloud.fr
+                - name: AWS_DEFAULT_REGION
+                  value: us-east-1
+                - name: AWS_ACCESS_KEY_ID
+                  valueFrom:
+                    secretKeyRef:
+                      name: dsview-secret
+                      key: AWS_ACCESS_KEY_ID
+                - name: AWS_SECRET_ACCESS_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: dsview-secret
+                      key: AWS_SECRET_ACCESS_KEY
