@@ -14,7 +14,9 @@ data:
   POSTGRES_HOST: "dsview-postgres"
   POSTGRES_PORT: "5432"
   POSTGRES_DB: "defaultdb"
+  # Admin (superuser): database bootstrap and DDL only, not for the services
   POSTGRES_USER: "postgres"
+  POSTGRES_READWRITE_USER: "dsview"
   POSTGRES_READONLY_USER: "dsview_ro"
 
 ---
@@ -398,13 +400,13 @@ spec:
               valueFrom:
                 configMapKeyRef:
                   name: dsview-config
-                  key: POSTGRES_USER
+                  key: POSTGRES_READWRITE_USER
             # From Secrets
             - name: POSTGRES_PASSWORD
               valueFrom:
                 secretKeyRef:
                   name: dsview-secret
-                  key: POSTGRES_PASSWORD
+                  key: POSTGRES_READWRITE_PASSWORD
             - name: MISTRAL_API_KEY
               valueFrom:
                 secretKeyRef:
@@ -495,13 +497,13 @@ spec:
               valueFrom:
                 configMapKeyRef:
                   name: dsview-config
-                  key: POSTGRES_USER
+                  key: POSTGRES_READWRITE_USER
             # From Secrets
             - name: POSTGRES_PASSWORD
               valueFrom:
                 secretKeyRef:
                   name: dsview-secret
-                  key: POSTGRES_PASSWORD
+                  key: POSTGRES_READWRITE_PASSWORD
             - name: MISTRAL_API_KEY
               valueFrom:
                 secretKeyRef:
