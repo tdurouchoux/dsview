@@ -9,13 +9,9 @@ the engine is built lazily on first use (see ``dsview/config.py``) and there
 is no startup hook that runs ``create_all``. A fresh PostgreSQL instance
 therefore needs this run once, before the first ingestion.
 
-Run in-cluster against the API deployment (which carries the core DB
-dependencies)::
-
-    kubectl exec -it deploy/dsview-api -n <namespace> \
-        -- uv run python -m dsview.db.init_db
-
-or locally / from the CLI via ``dsview init-db``.
+Must run as the ``postgres`` admin: the ``dsview`` user of the deployed services
+has no DDL rights. See ``docs/deployment.md`` for the in-cluster command, or run
+it locally via ``dsview init-db``.
 """
 
 import logging
