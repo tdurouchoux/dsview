@@ -582,13 +582,13 @@ spec:
               valueFrom:
                 configMapKeyRef:
                   name: dsview-config
-                  key: POSTGRES_READONLY_USER
+                  key: POSTGRES_READWRITE_USER
             # From Secrets
             - name: POSTGRES_PASSWORD
               valueFrom:
                 secretKeyRef:
                   name: dsview-secret
-                  key: POSTGRES_READONLY_PASSWORD
+                  key: POSTGRES_READWRITE_PASSWORD
             - name: MISTRAL_API_KEY
               valueFrom:
                 secretKeyRef:

@@ -69,8 +69,8 @@ application users must exist before the services can do real work — see
 | User        | Rights                                                        | Used by |
 |-------------|---------------------------------------------------------------|---------|
 | `postgres`  | Superuser                                                     | Admin tasks only: `init_db`, user creation, backup / restore |
-| `dsview`    | Read-write on `content` and `extraction`, read-only on `labels`, no DDL | api, dashboard |
-| `dsview_ro` | Read-only on the three schemas                                | labels, mcp, digest |
+| `dsview`    | Read-write on the three schemas, no DDL                       | api, dashboard, labels |
+| `dsview_ro` | Read-only on the three schemas                                | mcp, digest |
 
 **URLs** (from the Ingresses; `$ZONE` is your host zone, default
 `lab.sspcloud.fr`):
@@ -137,8 +137,8 @@ The keys the manifests read from `dsview-secret` are:
 | Key                        | Used by                       |
 |----------------------------|-------------------------------|
 | `POSTGRES_PASSWORD`        | PostgreSQL itself and admin tasks (`postgres`) |
-| `POSTGRES_READWRITE_PASSWORD` | api, dashboard (`dsview`)  |
-| `POSTGRES_READONLY_PASSWORD` | labels, mcp, digest (`dsview_ro`) |
+| `POSTGRES_READWRITE_PASSWORD` | api, dashboard, labels (`dsview`) |
+| `POSTGRES_READONLY_PASSWORD` | mcp, digest (`dsview_ro`) |
 | `MISTRAL_API_KEY`          | all services                  |
 | `VAULT_REPOSITORY`         | api                           |
 | `GITHUB_USERNAME` / `GITHUB_USER_EMAIL` / `GITHUB_TOKEN` | api (vault git sync) |
@@ -244,11 +244,10 @@ idempotent: if the user already exists they keep it, password included, and only
 re-apply the grants. Copy each script into the database pod and run it as
 `postgres`, setting the GUC first.
 
-*Read-write user `dsview`* — used by the api and dashboard services. It gets
-`SELECT, INSERT, UPDATE, DELETE` on every table of the `content` and `extraction`
-schemas (plus their sequences), and read-only access to `labels`. Default
-privileges extend this to tables `postgres` creates later. It cannot create,
-alter or drop anything:
+*Read-write user `dsview`* — used by the api, dashboard and labels services. It
+gets `SELECT, INSERT, UPDATE, DELETE` on every table of the three schemas, plus
+their sequences. Default privileges extend this to tables `postgres` creates
+later. It cannot create, alter or drop anything:
 
 ```bash
 kubectl cp kubernetes/create_dsview_user.sql "$NS/dsview-postgres-0":/tmp/create_dsview_user.sql
@@ -259,7 +258,7 @@ kubectl exec -n "$NS" dsview-postgres-0 -- \
   -f /tmp/create_dsview_user.sql
 ```
 
-*Read-only user `dsview_ro`* — used by the labels, mcp and digest services. It
+*Read-only user `dsview_ro`* — used by the mcp and digest services. It
 gets `SELECT` on every table of the three schemas, with matching default
 privileges, and `USAGE` on sequences:
 
@@ -386,7 +385,8 @@ carry no privileges and the restore recreates the schemas, so `dsview` and
 
 ### Move an existing deployment off the `postgres` user
 
-For a cluster deployed when the API and Dashboard still connected as `postgres`.
+For a cluster deployed when the API and Dashboard still connected as `postgres`
+(and the labelling UI as `dsview_ro`, which cannot save labels).
 Create the user **before** applying the manifest, so the new pods can connect:
 
 1. Add `POSTGRES_READWRITE_PASSWORD` to `.env` and update `dsview-secret` with the
@@ -394,11 +394,12 @@ Create the user **before** applying the manifest, so the new pods can connect:
 2. Create the `dsview` user with the first script of
    [3.3b](#33-initialise-the-database). If it already existed, the script keeps
    its old password: set it with `\password dsview`.
-3. Apply the manifest, which rolls out the API and Dashboard:
+3. Apply the manifest, which rolls out the API, Dashboard and labelling UI:
    ```bash
    kubectl apply -f kubernetes/dsview_deployment.yaml
    kubectl rollout status deployment -n "$NS" dsview-api
    kubectl rollout status deployment -n "$NS" dsview-dashboard
+   kubectl rollout status deployment -n "$NS" dsview-labels
    ```
 4. Check that no application connection uses `postgres` any more:
    ```bash
@@ -442,7 +443,7 @@ Add `--ignore-not-found=true` to the `delete` commands to make them idempotent.
 |---------|--------------------|
 | Pod stuck in `CreateContainerConfigError` | A key is missing from `dsview-secret`. Compare against the table in [2.1](#21-the-base-dsview-secret) and recreate the secret. |
 | `dsview-api` crashes with `connection refused` to postgres | Postgres not ready yet, or wrong `POSTGRES_HOST`. Check `kubectl get pods` for `dsview-postgres-0`. |
-| `password authentication failed` for `dsview` (api, dashboard) or `dsview_ro` (labels, mcp, digest) | The user was not created, or its password differs from the one in `dsview-secret`. See [3.3b](#33-initialise-the-database). |
+| `password authentication failed` for `dsview` (api, dashboard, labels) or `dsview_ro` (mcp, digest) | The user was not created, or its password differs from the one in `dsview-secret`. See [3.3b](#33-initialise-the-database). |
 | `permission denied for schema` / `for table` | The grants are missing, typically after a restore. Re-run the user scripts of [3.3b](#33-initialise-the-database). |
 | `init_db` fails with `permission denied for database` | It ran as `dsview`. Run it as `postgres`, see [3.3a](#33-initialise-the-database). |
 | Ingestion 500s / tables not found | The schemas/tables were not created. Run [3.3a](#33-initialise-the-database). |
@@ -462,9 +463,6 @@ Add `--ignore-not-found=true` to the `delete` commands to make them idempotent.
   path, never by the deployed services — so no Ollama is needed in the cluster.
   If you want to evaluate in-cluster or against a remote Ollama, make
   `OLLAMA_HOST` configurable first.
-- **The labelling UI cannot save labels with its shipped user.** `dsview-labels`
-  connects as `dsview_ro`, which has no write access, while saving a label inserts
-  into the `labels` schema.
 - **Some environment values are fixed in the manifests.** The Ingress namespace
   and hosts, the image references, the ingress class and the storage class are
   written for the shipped environment. [Environment-specific
