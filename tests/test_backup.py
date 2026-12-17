@@ -30,7 +30,7 @@ def fake_pg_tools(monkeypatch):
     monkeypatch.setattr(
         cli.shutil,
         "which",
-        lambda tool: f"/usr/bin/{tool}" if tool.startswith("pg_") else None,
+        lambda tool: f"/usr/bin/{tool}",
     )
 
 
@@ -102,6 +102,33 @@ def test_backup_propagates_command_failure(
 
 
 @pytest.fixture
+def captured_restore(monkeypatch):
+    """Fake PostgreSQL client for a server with a `dsview_ro` but no `dsview` role.
+    Captures the restore command and the SQL it was given."""
+    captured = {}
+
+    def fake_run_cmd(cmd, label, **kwargs):
+        if label == "list roles":
+            return "postgres\ndsview_ro\n"
+        if label == "pg_restore to sql":
+            captured["pg_restore"] = cmd
+            Path(cmd[cmd.index("-f") + 1]).write_text(
+                "SET lock_timeout = 0;\nSET transaction_timeout = 0;\nSELECT 1;\n"
+            )
+        else:
+            scripts = [cmd[i + 1] for i, arg in enumerate(cmd) if arg == "-f"]
+            captured.update(
+                cmd=cmd,
+                env=kwargs["env"],
+                sql=Path(scripts[0]).read_text(),
+                grant_scripts=scripts[1:],
+            )
+
+    monkeypatch.setattr(cli, "run_cmd", fake_run_cmd)
+    return captured
+
+
+@pytest.fixture
 def restored_db(session, monkeypatch):
     """In-memory database standing in for the one pg_restore just restored."""
     monkeypatch.setitem(vars(dsview.db), "engine", session.get_bind())
@@ -109,7 +136,7 @@ def restored_db(session, monkeypatch):
 
 
 def test_restore_db_picks_newest_dump_and_confirms(
-    tmp_path, monkeypatch, fake_pg_config, fake_pg_tools, captured_run_cmd, restored_db
+    tmp_path, monkeypatch, fake_pg_config, fake_pg_tools, captured_restore, restored_db
 ):
     backup_dir = tmp_path / "backup"
     backup_dir.mkdir()
@@ -127,16 +154,32 @@ def test_restore_db_picks_newest_dump_and_confirms(
 
     cli.restore_db(backup_file=None, backup_dir=str(backup_dir))
 
-    assert len(captured_run_cmd) == 1
-    cmd, label, kwargs = captured_run_cmd[0]
+    pg_restore = captured_restore["pg_restore"]
+    assert pg_restore[0] == "/usr/bin/pg_restore"
+    assert "--clean" in pg_restore
+    assert "--if-exists" in pg_restore
+    assert str(newer) in pg_restore
+    assert str(older) not in pg_restore
 
-    assert label == "pg_restore restore"
-    assert cmd[0] == "/usr/bin/pg_restore"
-    assert "--clean" in cmd
-    assert "--if-exists" in cmd
-    assert str(newer) in cmd
-    assert str(older) not in cmd
-    assert kwargs["env"]["PGPASSWORD"] == "test_password"
+    assert captured_restore["cmd"][0] == "/usr/bin/psql"
+    assert "--single-transaction" in captured_restore["cmd"]
+    assert "ON_ERROR_STOP=1" in captured_restore["cmd"]
+    assert captured_restore["env"]["PGPASSWORD"] == "test_password"
+
+
+def test_restore_db_drops_unsupported_setting_and_regrants_existing_roles(
+    tmp_path, monkeypatch, fake_pg_config, fake_pg_tools, captured_restore, restored_db
+):
+    dump_file = tmp_path / "dsview.dump"
+    dump_file.write_bytes(b"data")
+    monkeypatch.setattr(typer, "confirm", lambda *a, **k: True)
+
+    cli.restore_db(backup_file=str(dump_file), backup_dir=str(tmp_path))
+
+    assert captured_restore["sql"] == "SET lock_timeout = 0;\nSELECT 1;\n"
+    assert captured_restore["grant_scripts"] == [
+        str(cli.ROLE_GRANT_SCRIPTS["dsview_ro"])
+    ]
 
 
 def test_restore_db_logs_recorded_vault_commit(
@@ -144,7 +187,7 @@ def test_restore_db_logs_recorded_vault_commit(
     monkeypatch,
     fake_pg_config,
     fake_pg_tools,
-    captured_run_cmd,
+    captured_restore,
     restored_db,
     caplog,
 ):

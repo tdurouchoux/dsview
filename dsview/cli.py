@@ -1,6 +1,7 @@
 import logging
 import os
 import shutil
+import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -53,7 +54,7 @@ app.add_typer(evaluate_app, name="evaluate")
 
 
 class MissingPostgresTool(Exception):
-    """Exception raised when pg_dump/pg_restore is not installed."""
+    """Exception raised when a PostgreSQL client tool is not installed."""
 
     def __init__(self, tool: str) -> None:
         super().__init__(
@@ -455,6 +456,14 @@ def _latest_backup_file(backup_path: Path) -> Path:
     return dump_files[-1]
 
 
+# Idempotent scripts granting each role its access. Dumps carry no privileges, and
+# restoring recreates the schemas without them.
+ROLE_GRANT_SCRIPTS = {
+    "dsview_ro": Path("kubernetes/create_readonly_user.sql"),
+    "dsview": Path("kubernetes/create_dsview_user.sql"),
+}
+
+
 @app.command(help="Restore the database from a pg_dump backup file (DESTRUCTIVE)")
 def restore_db(
     backup_file: str = typer.Option(
@@ -466,6 +475,8 @@ def restore_db(
     """
     Restore the database from a pg_dump backup file.
     WARNING: this drops existing objects (pg_restore --clean) before recreating them.
+
+    Runs in a single transaction: on error, the database is left as it was.
     """
     backup_path = Path(backup_dir)
     if not backup_path.exists():
@@ -483,14 +494,37 @@ def restore_db(
 
     pg_restore = _require_pg_tool("pg_restore")
     connection_args, env = _pg_connection_args()
+    psql = [_require_pg_tool("psql"), "-X", "-q", *connection_args]
 
-    run_cmd(
-        [pg_restore, "--clean", "--if-exists", "--no-owner", "--no-privileges"]
-        + connection_args
-        + [str(dump_file)],
-        "pg_restore restore",
-        env=env,
-    )
+    roles = run_cmd(
+        [*psql, "-At", "-c", "SELECT rolname FROM pg_roles"], "list roles", env=env
+    ).split()
+
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        restore_sql = Path(tmp_dir) / "restore.sql"
+        run_cmd(
+            [pg_restore, "--clean", "--if-exists", "--no-owner", "--no-privileges"]
+            + ["-f", str(restore_sql), str(dump_file)],
+            "pg_restore to sql",
+        )
+        # Emitted by pg_restore >= 17, rejected by older servers
+        restore_sql.write_bytes(
+            restore_sql.read_bytes().replace(
+                b"\nSET transaction_timeout = 0;\n", b"\n", 1
+            )
+        )
+
+        scripts = [restore_sql]
+        for role, grant_script in ROLE_GRANT_SCRIPTS.items():
+            if role in roles:
+                scripts.append(grant_script)
+
+        run_cmd(
+            [*psql, "--single-transaction", "-v", "ON_ERROR_STOP=1"]
+            + [arg for script in scripts for arg in ("-f", str(script))],
+            "restore database",
+            env=env,
+        )
 
     logger.info("Database restored from %s", dump_file)
 
