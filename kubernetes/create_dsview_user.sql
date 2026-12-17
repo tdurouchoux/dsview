@@ -17,26 +17,20 @@ GRANT USAGE ON SCHEMA content TO dsview;
 GRANT USAGE ON SCHEMA extraction TO dsview;
 GRANT USAGE ON SCHEMA labels TO dsview;
 
--- Grant full CRUD on content and extraction schemas
+-- Grant full CRUD on all tables in each schema
 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA content TO dsview;
 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA extraction TO dsview;
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA labels TO dsview;
 
--- Grant only SELECT on labels schema (read-only)
-GRANT SELECT ON ALL TABLES IN SCHEMA labels TO dsview;
-
--- Set default privileges for future tables
--- Full CRUD for content and extraction
+-- Set default privileges for future tables in each schema
 ALTER DEFAULT PRIVILEGES IN SCHEMA content GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO dsview;
 ALTER DEFAULT PRIVILEGES IN SCHEMA extraction GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO dsview;
--- Read-only for labels
-ALTER DEFAULT PRIVILEGES IN SCHEMA labels GRANT SELECT ON TABLES TO dsview;
+ALTER DEFAULT PRIVILEGES IN SCHEMA labels GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO dsview;
 
--- Grant usage and update on sequences for content and extraction
+-- Grant usage and update on sequences
 GRANT USAGE, UPDATE ON ALL SEQUENCES IN SCHEMA content TO dsview;
 GRANT USAGE, UPDATE ON ALL SEQUENCES IN SCHEMA extraction TO dsview;
+GRANT USAGE, UPDATE ON ALL SEQUENCES IN SCHEMA labels TO dsview;
 ALTER DEFAULT PRIVILEGES IN SCHEMA content GRANT USAGE, UPDATE ON SEQUENCES TO dsview;
 ALTER DEFAULT PRIVILEGES IN SCHEMA extraction GRANT USAGE, UPDATE ON SEQUENCES TO dsview;
-
--- Grant only usage on sequences for labels (read-only)
-GRANT USAGE ON ALL SEQUENCES IN SCHEMA labels TO dsview;
-ALTER DEFAULT PRIVILEGES IN SCHEMA labels GRANT USAGE ON SEQUENCES TO dsview;
+ALTER DEFAULT PRIVILEGES IN SCHEMA labels GRANT USAGE, UPDATE ON SEQUENCES TO dsview;

@@ -202,6 +202,9 @@ class GithubVault:
     token: str | None = "${oc.env:GITHUB_TOKEN,null}"
 
     def __post_init__(self):
+        # `VAULT_REPOSITORY=` disables the git sync when the variable can't be unset
+        self.repository = self.repository or None
+
         if self.repository is not None and self.token is None:
             raise ValueError(
                 "When a github vault is enabled, a github token must be provided."
@@ -230,11 +233,11 @@ class ObsidianConfig:
 
 @dataclass
 class PostgresConfig:
-    host: str = "${oc.env:POSTGRES_HOST}"
+    host: str | None = "${oc.env:POSTGRES_HOST,null}"
     port: int = 5432
     database: str = "dsview_db"
-    user: str = "${oc.env:POSTGRES_USER}"
-    password: str = "${oc.env:POSTGRES_PASSWORD}"
+    user: str | None = "${oc.env:POSTGRES_USER,null}"
+    password: str | None = "${oc.env:POSTGRES_PASSWORD,null}"
 
     def db_uri(self, sqlalchemy: bool = True) -> str:
         return (
@@ -245,9 +248,15 @@ class PostgresConfig:
         )
 
 
+class PostgresConfigurationError(Exception):
+    pass
+
+
 @dataclass
 class StorageConfig:
     obsidian: ObsidianConfig = field(default_factory=ObsidianConfig)
+    # Development only: directory of a SQLite database, used instead of Postgres
+    sqlite_dir: Path | None = "${oc.env:SQLITE_DIR,null}"
     postgres: PostgresConfig = field(default_factory=PostgresConfig)
 
 
@@ -260,8 +269,27 @@ def load_obsidian_config() -> ObsidianConfig:
     return load_storage_config().obsidian
 
 
+def load_sqlite_dir() -> Path | None:
+    return load_storage_config().sqlite_dir
+
+
 def load_postgres_config() -> PostgresConfig:
-    return load_storage_config().postgres
+    # Raising here keeps `backup` / `restore-db` away from a Postgres database
+    # that is still configured in an environment set up to use SQLite.
+    if load_sqlite_dir() is not None:
+        raise PostgresConfigurationError(
+            "Postgres is not used when SQLITE_DIR is set, unset it to use Postgres."
+        )
+
+    postgres_config = load_storage_config().postgres
+
+    if None in (postgres_config.host, postgres_config.user, postgres_config.password):
+        raise PostgresConfigurationError(
+            "No database configured: set POSTGRES_HOST, POSTGRES_USER and "
+            "POSTGRES_PASSWORD, or SQLITE_DIR for a local SQLite database."
+        )
+
+    return postgres_config
 
 
 @dataclass
@@ -305,9 +333,13 @@ def setup_logger(enable_logfire: bool = False, service_name: str | None = None):
 
         from dsview.model_utils.observability import MistralUsageSpanProcessor
 
-        send_to_logfire = (
-            False if "PYTEST_VERSION" in os.environ else "if-token-present"
-        )
+        if "PYTEST_VERSION" in os.environ:
+            send_to_logfire = False
+        elif os.getenv("LOGFIRE_SEND_TO_LOGFIRE"):
+            # An explicit argument would take precedence over the variable
+            send_to_logfire = None
+        else:
+            send_to_logfire = "if-token-present"
 
         logfire.configure(
             console=False,

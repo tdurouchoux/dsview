@@ -9,13 +9,9 @@ the engine is built lazily on first use (see ``dsview/config.py``) and there
 is no startup hook that runs ``create_all``. A fresh PostgreSQL instance
 therefore needs this run once, before the first ingestion.
 
-Run in-cluster against the API deployment (which carries the core DB
-dependencies)::
-
-    kubectl exec -it deploy/dsview-api -n <namespace> \
-        -- uv run python -m dsview.db.init_db
-
-or locally / from the CLI via ``dsview init-db``.
+Must run as the ``postgres`` admin: the ``dsview`` user of the deployed services
+has no DDL rights. See ``docs/deployment.md`` for the in-cluster command, or run
+it locally via ``dsview init-db``.
 """
 
 import logging
@@ -23,14 +19,10 @@ import logging
 from sqlalchemy import text
 from sqlmodel import SQLModel
 
-from dsview.db.schemas.content_schema import INPUT_CONTENT_SCHEMA
-from dsview.db.schemas.extraction_schema import EXTRACTION_SCHEMA
-from dsview.db.schemas.labels_schema import LABELS_SCHEMA
+# Importing the schemas package registers every table on SQLModel.metadata.
+from dsview.db.schemas import SCHEMAS
 
 logger = logging.getLogger(__name__)
-
-# Importing these modules registers every table on SQLModel.metadata.
-SCHEMAS = (INPUT_CONTENT_SCHEMA, EXTRACTION_SCHEMA, LABELS_SCHEMA)
 
 
 def init_db() -> None:
@@ -40,9 +32,11 @@ def init_db() -> None:
     # is actually called.
     from dsview.db import engine
 
-    with engine.begin() as conn:
-        for schema in SCHEMAS:
-            conn.execute(text(f"CREATE SCHEMA IF NOT EXISTS {schema}"))
+    # SQLite has no schemas, its engine attaches one file per schema instead
+    if engine.dialect.name == "postgresql":
+        with engine.begin() as conn:
+            for schema in SCHEMAS:
+                conn.execute(text(f"CREATE SCHEMA IF NOT EXISTS {schema}"))
 
     SQLModel.metadata.create_all(engine, checkfirst=True)
 

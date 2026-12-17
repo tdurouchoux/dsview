@@ -4,14 +4,18 @@ import duckdb
 import logfire
 import pandas as pd
 
-from dsview.config import ModelType, lazy, lazy_model_config, load_postgres_config
+from dsview.config import (
+    ModelType,
+    lazy_model_config,
+    load_postgres_config,
+    load_sqlite_dir,
+)
 from dsview.model_utils import get_model_provider
 
 logger = logging.getLogger(__name__)
 model_config = lazy_model_config(ModelType.INDEX)
-postgres_config = lazy(load_postgres_config)
 
-EXTENSION_LIST = ["vss", "fts", "postgres"]
+EXTENSION_LIST = ["vss", "fts"]
 
 # ! Not safe sql ingestion is possible
 # TODO implement a way to check table names and columns > by checking for table in db (engine.execute(something))
@@ -41,6 +45,7 @@ class DuckDBIndex:
             self.select_columns.remove(self.embedding_column)
 
         self.conn = None
+        self.attached_table = None
 
         self.model_provider = get_model_provider(model_config)
 
@@ -51,17 +56,24 @@ class DuckDBIndex:
     def _init_duckdb(self):
         logger.info("Initializing Duckdb for %s table indexing", self.source_table)
 
+        schema, table = str(self.source_table).split(".")
+        sqlite_dir = load_sqlite_dir()
+
+        if sqlite_dir is not None:
+            db_type, db_uri = "sqlite", sqlite_dir / f"{schema}.db"
+            self.attached_table = f"dsview_db.{table}"
+        else:
+            db_type = "postgres"
+            db_uri = load_postgres_config().db_uri(sqlalchemy=False)
+            self.attached_table = f"dsview_db.{schema}.{table}"
+
         conn = duckdb.connect(":memory:")
 
-        for ext in EXTENSION_LIST:
+        for ext in [*EXTENSION_LIST, db_type]:
             conn.install_extension(ext)
             conn.load_extension(ext)
 
-        connect_sqlite_query = f"""
-            ATTACH '{postgres_config.db_uri(sqlalchemy=False)}' AS dsview_db (TYPE postgres);
-        """
-
-        conn.execute(connect_sqlite_query)
+        conn.execute(f"ATTACH '{db_uri}' AS dsview_db (TYPE {db_type})")
 
         return conn
 
@@ -74,7 +86,7 @@ class DuckDBIndex:
                 {",".join(self.select_columns)},
                 {self.embedding_column}::FLOAT[{self.embedding_size}] AS embedding
             FROM
-                dsview_db.{self.source_table};
+                {self.attached_table};
         """
 
         self.conn.execute(
