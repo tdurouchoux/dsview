@@ -64,10 +64,15 @@ PostgreSQL database. The full application image reference is `$REG/dsview-<role>
 | Backup      | `postgres:15-alpine` + `amazon/aws-cli` | CronJob | — | Daily `pg_dump` to S3 (02:30 UTC), keeps the last 7 days. |
 | PostgreSQL  | `postgres:15-alpine` | StatefulSet | 5432 | Backed by a 10 Gi PVC. Database `defaultdb`. |
 
-**Database users.** The API, Dashboard and Backup connect as the `postgres` superuser.
-The read-only services (labels, mcp, digest) connect as `dsview_ro`. Both must
-exist before the services can do real work — see
+**Database users.** No application service connects as the superuser. The two
+application users must exist before the services can do real work — see
 [Initialise the database](#33-initialise-the-database).
+
+| User        | Rights                                                        | Used by |
+|-------------|---------------------------------------------------------------|---------|
+| `postgres`  | Superuser                                                     | Admin tasks only: `init_db`, user creation, backup / restore |
+| `dsview`    | Read-write on the three schemas, no DDL                       | api, dashboard, labels |
+| `dsview_ro` | Read-only on the three schemas                                | mcp, digest |
 
 **URLs** (from the Ingresses; `$ZONE` is your host zone, default
 `lab.sspcloud.fr`):
@@ -133,8 +138,9 @@ The keys the manifests read from `dsview-secret` are:
 
 | Key                        | Used by                       |
 |----------------------------|-------------------------------|
-| `POSTGRES_PASSWORD`        | api, dashboard, backup (postgres user) |
-| `POSTGRES_READONLY_PASSWORD` | labels, mcp, digest (`dsview_ro`) |
+| `POSTGRES_PASSWORD`        | PostgreSQL itself, backup and admin tasks (`postgres`) |
+| `POSTGRES_READWRITE_PASSWORD` | api, dashboard, labels (`dsview`) |
+| `POSTGRES_READONLY_PASSWORD` | mcp, digest (`dsview_ro`) |
 | `MISTRAL_API_KEY`          | all services                  |
 | `VAULT_REPOSITORY`         | api                           |
 | `GITHUB_USERNAME` / `GITHUB_USER_EMAIL` / `GITHUB_TOKEN` | api (vault git sync) |
@@ -214,57 +220,28 @@ All five pods (`dsview-postgres-0`, `dsview-api-*`, `dsview-dashboard-*`,
 
 ### 3.3 Initialise the database
 
-This is one-time, on a fresh PVC. It has two parts: create the database users,
-then create the schemas and tables.
+This is one-time, on a fresh PVC. It has two parts: create the schemas and
+tables, then create the database users. Keep this order — the user scripts grant
+privileges on schemas that must already exist.
 
-**a. Create the database users.** Two roles are defined by the SQL scripts in
-`kubernetes/`. Both read the password from a Postgres GUC and are idempotent —
-they skip creation if the user already exists. Copy the script into the database
-pod and run it, setting the GUC first.
-
-*Read-only user `dsview_ro`* — required; used by the labels, mcp and digest
-services. It gets `CONNECT` on `defaultdb`, `USAGE` on the three schemas,
-`SELECT` on every table, matching default privileges so future tables are also
-readable, and `USAGE` on sequences:
-
-```bash
-kubectl cp kubernetes/create_readonly_user.sql "$NS/dsview-postgres-0":/tmp/create_readonly_user.sql
-
-kubectl exec -n "$NS" dsview-postgres-0 -- \
-  psql -U postgres -d defaultdb \
-  -c "SET app.readonly_user_password = 'REPLACE_WITH_YOUR_READONLY_PASSWORD'" \
-  -f /tmp/create_readonly_user.sql
-```
-
-`REPLACE_WITH_YOUR_READONLY_PASSWORD` must match `POSTGRES_READONLY_PASSWORD` in
-`.env` / `dsview-secret` (see [2.1](#21-the-base-dsview-secret)).
-
-*Read-write user `dsview`* — optional; no deployed service currently uses it (the
-API connects as `postgres`). It gets full CRUD (`SELECT, INSERT, UPDATE, DELETE`)
-plus `UPDATE` on sequences for the `content` and `extraction` schemas, and
-read-only (`SELECT`) access to `labels`:
-
-```bash
-kubectl cp kubernetes/create_dsview_user.sql "$NS/dsview-postgres-0":/tmp/create_dsview_user.sql
-
-kubectl exec -n "$NS" dsview-postgres-0 -- \
-  psql -U postgres -d defaultdb \
-  -c "SET app.rw_user_password = 'REPLACE_WITH_YOUR_RW_PASSWORD'" \
-  -f /tmp/create_dsview_user.sql
-```
-
-**b. Create the schemas and tables.** The application does **not** create its
+**a. Create the schemas and tables.** The application does **not** create its
 tables automatically (the DB engine is built lazily and there is no startup
-hook), so run the initialisation once. Exec into the API pod — it carries the
-core DB dependencies and already has the correct `POSTGRES_*` environment:
+hook), so run the initialisation once. Exec into the API pod, which carries the
+core DB dependencies, overriding its `dsview` user with the `postgres` admin
+(`dsview` has no DDL rights):
 
 ```bash
-kubectl exec -n "$NS" deploy/dsview-api -- uv run python -m dsview.db.init_db
+PG_ADMIN_PASSWORD=$(kubectl get secret dsview-secret -n "$NS" \
+  -o jsonpath='{.data.POSTGRES_PASSWORD}' | base64 -d)
+
+kubectl exec -n "$NS" deploy/dsview-api -- \
+  env POSTGRES_USER=postgres POSTGRES_PASSWORD="$PG_ADMIN_PASSWORD" \
+  uv run python -m dsview.db.init_db
 ```
 
 This creates the `content`, `extraction` and `labels` schemas and every table if
 they do not exist. It is idempotent — safe to re-run, and the command to re-run
-after any release that changes the schema.
+after any release that adds tables.
 
 <details>
 <summary>Local equivalent (port-forward)</summary>
@@ -276,6 +253,48 @@ CONF_DIR=./config POSTGRES_HOST=127.0.0.1 POSTGRES_USER=postgres \
   uv run dsview init-db
 ```
 </details>
+
+**b. Create the database users.** Two roles are defined by the SQL scripts in
+`kubernetes/`. Both scripts read the password from a Postgres GUC and are
+idempotent: if the user already exists they keep it, password included, and only
+re-apply the grants. Copy each script into the database pod and run it as
+`postgres`, setting the GUC first.
+
+*Read-write user `dsview`* — used by the api, dashboard and labels services. It
+gets `SELECT, INSERT, UPDATE, DELETE` on every table of the three schemas, plus
+their sequences. Default privileges extend this to tables `postgres` creates
+later. It cannot create, alter or drop anything:
+
+```bash
+kubectl cp kubernetes/create_dsview_user.sql "$NS/dsview-postgres-0":/tmp/create_dsview_user.sql
+
+kubectl exec -n "$NS" dsview-postgres-0 -- \
+  psql -U postgres -d defaultdb -v ON_ERROR_STOP=1 \
+  -c "SET app.rw_user_password = 'REPLACE_WITH_YOUR_READWRITE_PASSWORD'" \
+  -f /tmp/create_dsview_user.sql
+```
+
+*Read-only user `dsview_ro`* — used by the mcp and digest services. It
+gets `SELECT` on every table of the three schemas, with matching default
+privileges, and `USAGE` on sequences:
+
+```bash
+kubectl cp kubernetes/create_readonly_user.sql "$NS/dsview-postgres-0":/tmp/create_readonly_user.sql
+
+kubectl exec -n "$NS" dsview-postgres-0 -- \
+  psql -U postgres -d defaultdb -v ON_ERROR_STOP=1 \
+  -c "SET app.readonly_user_password = 'REPLACE_WITH_YOUR_READONLY_PASSWORD'" \
+  -f /tmp/create_readonly_user.sql
+```
+
+The passwords must match `POSTGRES_READWRITE_PASSWORD` and
+`POSTGRES_READONLY_PASSWORD` in `.env` / `dsview-secret` (see
+[2.1](#21-the-base-dsview-secret)). To change the password of an existing user:
+
+```bash
+kubectl exec -it -n "$NS" dsview-postgres-0 -- \
+  psql -U postgres -d defaultdb -c '\password dsview'
+```
 
 ### 3.4 Verify
 
@@ -330,10 +349,9 @@ Then watch the API logs (`kubectl logs -n "$NS" deploy/dsview-api -f`) and check
    The digest CronJob needs no restart — its next scheduled run pulls the new
    `:latest` automatically.
 5. If the release changed the database schema, re-run the idempotent
-   initialisation:
-   ```bash
-   kubectl exec -n "$NS" deploy/dsview-api -- uv run python -m dsview.db.init_db
-   ```
+   initialisation **as `postgres`** — the command of
+   [3.3a](#33-initialise-the-database). The application users get access to the
+   new tables through their default privileges.
 
 > Pin to a version tag instead of `:latest` for reproducible deploys: change the
 > `image:` fields to `$REG/dsview-<role>:vX.Y.Z`.
@@ -394,10 +412,11 @@ version.
      pg_restore -U postgres -d defaultdb --clean --if-exists \
      --no-owner --no-privileges --single-transaction /tmp/restore.dump
    ```
-4. Re-run `create_readonly_user.sql` as in
-   [3.3a](#33-initialise-the-database). **Do not skip it**: the restore recreates the
-   schemas without their privileges, so `dsview_ro` (labels, mcp, digest) loses its
-   access. On a fresh database, this also creates the user.
+4. Re-run both user scripts of [3.3b](#33-initialise-the-database). **Do not skip
+   it**: dumps carry no privileges and the restore recreates the schemas, so `dsview`
+   and `dsview_ro` lose all their grants, and every service fails with
+   `permission denied for schema ...`. On a fresh database, this also creates the
+   users.
 5. Restart the services and clean up:
    ```bash
    kubectl scale deployment -n "$NS" --replicas=1 \
@@ -427,7 +446,34 @@ uv run dsview restore-db --backup-file ./backup/<file>.dump
 re-grants their access to the `dsview_ro` / `dsview` users that already exist. Run it
 from the repo root, with the services stopped (steps 2 and 5). On a fresh database
 the users do not exist yet: create them afterwards as in
-[3.3a](#33-initialise-the-database).
+[3.3b](#33-initialise-the-database).
+
+### Move an existing deployment off the `postgres` user
+
+For a cluster deployed when the API and Dashboard still connected as `postgres`
+(and the labelling UI as `dsview_ro`, which cannot save labels).
+Create the user **before** applying the manifest, so the new pods can connect:
+
+1. Add `POSTGRES_READWRITE_PASSWORD` to `.env` and update `dsview-secret` with the
+   `--dry-run=client` command of [2.1](#21-the-base-dsview-secret).
+2. Create the `dsview` user with the first script of
+   [3.3b](#33-initialise-the-database). If it already existed, the script keeps
+   its old password: set it with `\password dsview`.
+3. Apply the manifest, which rolls out the API, Dashboard and labelling UI:
+   ```bash
+   kubectl apply -f kubernetes/dsview_deployment.yaml
+   kubectl rollout status deployment -n "$NS" dsview-api
+   kubectl rollout status deployment -n "$NS" dsview-dashboard
+   kubectl rollout status deployment -n "$NS" dsview-labels
+   ```
+4. Check that no application connection uses `postgres` any more:
+   ```bash
+   kubectl exec -n "$NS" dsview-postgres-0 -- psql -U postgres -d defaultdb -c \
+     "SELECT usename, client_addr, count(*) FROM pg_stat_activity
+      WHERE client_addr IS NOT NULL GROUP BY 1, 2"
+   ```
+   Expect only `dsview` and `dsview_ro`, unless an admin task is running. A
+   service shows up once it has made its first query.
 
 ### Trigger the digest manually
 
@@ -462,9 +508,11 @@ Add `--ignore-not-found=true` to the `delete` commands to make them idempotent.
 | Symptom | Likely cause / fix |
 |---------|--------------------|
 | Pod stuck in `CreateContainerConfigError` | A key is missing from `dsview-secret`. Compare against the table in [2.1](#21-the-base-dsview-secret) and recreate the secret. |
-| `dsview-api` crashes with `connection refused` to postgres | Postgres not ready yet, or `POSTGRES_HOST`/`POSTGRES_PASSWORD` mismatch. Check `kubectl get pods` for `dsview-postgres-0`. |
-| labels / mcp / digest fail to connect | The `dsview_ro` user was not created, or `POSTGRES_READONLY_PASSWORD` does not match. Re-run [3.3a](#33-initialise-the-database). |
-| Ingestion 500s / tables not found | The schemas/tables were not created. Run [3.3b](#33-initialise-the-database). |
+| `dsview-api` crashes with `connection refused` to postgres | Postgres not ready yet, or wrong `POSTGRES_HOST`. Check `kubectl get pods` for `dsview-postgres-0`. |
+| `password authentication failed` for `dsview` (api, dashboard, labels) or `dsview_ro` (mcp, digest) | The user was not created, or its password differs from the one in `dsview-secret`. See [3.3b](#33-initialise-the-database). |
+| `permission denied for schema` / `for table` | The grants are missing, typically after a restore. Re-run the user scripts of [3.3b](#33-initialise-the-database). |
+| `init_db` fails with `permission denied for database` | It ran as `dsview`. Run it as `postgres`, see [3.3a](#33-initialise-the-database). |
+| Ingestion 500s / tables not found | The schemas/tables were not created. Run [3.3a](#33-initialise-the-database). |
 | Ingress returns 404 / no address | The `*.$ZONE` DNS does not point at the ingress controller, or the namespace set in the Ingresses differs from `$NS`. |
 | TLS errors / no certificate | No default cert for the Ingress hosts. Set up cert-manager or a wildcard `tls.secretName` (see [Prerequisites](#1-prerequisites)). |
 | `ImagePullBackOff` | Images in `$REG` are not pullable (private registry, no mirror) — add an `imagePullSecret`. |
@@ -482,10 +530,6 @@ Add `--ignore-not-found=true` to the `delete` commands to make them idempotent.
   path, never by the deployed services — so no Ollama is needed in the cluster.
   If you want to evaluate in-cluster or against a remote Ollama, make
   `OLLAMA_HOST` configurable first.
-- **The API runs as the `postgres` superuser.** A least-privilege read-write
-  `dsview` user is defined by `kubernetes/create_dsview_user.sql` but is not
-  wired into the deployment. Pointing the API at it would be a nice hardening
-  step.
 - **Some environment values are fixed in the manifests.** The Ingress namespace
   and hosts, the image references, the ingress class and the storage class are
   written for the shipped environment. [Environment-specific
