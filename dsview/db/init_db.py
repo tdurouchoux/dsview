@@ -19,14 +19,10 @@ import logging
 from sqlalchemy import text
 from sqlmodel import SQLModel
 
-from dsview.db.schemas.content_schema import INPUT_CONTENT_SCHEMA
-from dsview.db.schemas.extraction_schema import EXTRACTION_SCHEMA
-from dsview.db.schemas.labels_schema import LABELS_SCHEMA
+# Importing the schemas package registers every table on SQLModel.metadata.
+from dsview.db.schemas import SCHEMAS
 
 logger = logging.getLogger(__name__)
-
-# Importing these modules registers every table on SQLModel.metadata.
-SCHEMAS = (INPUT_CONTENT_SCHEMA, EXTRACTION_SCHEMA, LABELS_SCHEMA)
 
 
 def init_db() -> None:
@@ -36,9 +32,11 @@ def init_db() -> None:
     # is actually called.
     from dsview.db import engine
 
-    with engine.begin() as conn:
-        for schema in SCHEMAS:
-            conn.execute(text(f"CREATE SCHEMA IF NOT EXISTS {schema}"))
+    # SQLite has no schemas, its engine attaches one file per schema instead
+    if engine.dialect.name == "postgresql":
+        with engine.begin() as conn:
+            for schema in SCHEMAS:
+                conn.execute(text(f"CREATE SCHEMA IF NOT EXISTS {schema}"))
 
     SQLModel.metadata.create_all(engine, checkfirst=True)
 

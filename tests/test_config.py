@@ -214,7 +214,8 @@ def test_obsidian_config():
         assert obsidian_config == expected_config
 
 
-def test_postgres_config():
+def test_postgres_config(monkeypatch):
+    monkeypatch.delenv("SQLITE_DIR", raising=False)
     with generate_config(
         "storage.yaml",
         """obsidian:
