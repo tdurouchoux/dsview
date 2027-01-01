@@ -674,5 +674,11 @@ spec:
                 secretKeyRef:
                   name: dsview-secret
                   key: LOGFIRE_TOKEN
+            # Any other Host header is refused with a 421
+            - name: MCP_ALLOWED_HOSTS
+              value: >-
+                dsview-mcp.lab.sspcloud.fr,
+                dsview-mcp-service:8000,
+                dsview-mcp-service.user-tdurouchoux.svc.cluster.local:8000
             - name: LOGFIRE_ENVIRONMENT
               value: production

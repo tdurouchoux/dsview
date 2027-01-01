@@ -1,20 +1,26 @@
+import base64
 import json
 import logging
+import os
+import threading
 import time
+from collections.abc import Callable
 from datetime import date
 from functools import lru_cache
-from typing import Annotated, Literal
+from importlib.metadata import version
+from pathlib import Path
+from typing import Annotated, Literal, TypeVar
 
 import igraph as ig
-import logfire
-from mcp.server.fastmcp import FastMCP, Icon
+from mcp.server.mcpserver import Icon, MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
+from mcp.server.transport_security import TransportSecuritySettings
 from pydantic import BaseModel, Field
 from sqlmodel import Session
-from starlette.middleware.base import BaseHTTPMiddleware
-from starlette.requests import Request
+from starlette.applications import Starlette
 
+from dsview import db
 from dsview.config import lazy, load_extraction_config, setup_logger
-from dsview.db import engine
 from dsview.db.query import ExtractionIndex, TopicsIndex, get_filtered_content
 from dsview.db.schemas import ExtractionResult, ExtractionTopic, InputContent
 from dsview.graph import build_graph, get_node_neighborhood, get_ranked_nodes
@@ -23,46 +29,60 @@ INDEX_TTL = 3_600
 
 setup_logger(enable_logfire=True, service_name="dsview_mcp")
 
-# TODO maybe should handle async calls ?
 logger = logging.getLogger(__name__)
 extraction_config = lazy(load_extraction_config)
 
-logfire.instrument_mcp()
+T = TypeVar("T")
 
 
-def get_ttl_hash(seconds: int):
-    """Return the same value withing `seconds` time period"""
-    return round(time.time() / seconds)
+def ttl_cached(build: Callable[[], T]) -> Callable[[], T]:
+    """Cache the result of `build`, and rebuild it every `INDEX_TTL` seconds.
+
+    Tools run concurrently in worker threads: the lock prevents two of them from
+    running the same build in parallel.
+    """
+    lock = threading.Lock()
+    cached = lru_cache(maxsize=1)(lambda ttl_hash: build())
+
+    def get() -> T:
+        with lock:
+            return cached(round(time.time() / INDEX_TTL))
+
+    get.cache_clear = cached.cache_clear
+    return get
 
 
-@lru_cache(maxsize=1)
-def get_extraction_index(ttl_hash: int | None = None) -> ExtractionIndex:
-
+@ttl_cached
+def get_extraction_index() -> ExtractionIndex:
     extraction_index = ExtractionIndex()
     extraction_index.build()
     return extraction_index
 
 
-@lru_cache(maxsize=1)
-def get_topics_index(ttl_hash: int | None = None) -> TopicsIndex:
-
+@ttl_cached
+def get_topics_index() -> TopicsIndex:
     topics_index = TopicsIndex()
     topics_index.build()
     return topics_index
 
 
-@lru_cache(maxsize=1)
-def get_graph(ttl_hash: int | None = None) -> ig.Graph:
-    with Session(engine) as session:
+@ttl_cached
+def get_graph() -> ig.Graph:
+    with Session(db.engine) as session:
         return build_graph(session)
 
 
-icon = Icon(src="mini_icon.png", mimeType="image/png", sizes=["64x64"])
+# Inlined: clients can't load a path relative to the server
+ICON_PATH = Path(__file__).parents[2] / "mini_icon.png"
+icon = Icon(
+    src=f"data:image/png;base64,{base64.b64encode(ICON_PATH.read_bytes()).decode()}",
+    mime_type="image/png",
+    sizes=["64x64"],
+)
 
-mcp = FastMCP(
+mcp = MCPServer(
     "DSview mcp server",
-    host="0.0.0.0",
-    port=8000,
+    version=version("dsview"),
     icons=[icon],
     instructions="""
         Provide tools for exploring a dsview vault, a custom
@@ -88,27 +108,7 @@ mcp = FastMCP(
         translates to finding a relevant nodes within the graph.
         And then exploring their neighbors.
     """,
-    stateless_http=True,
-    json_response=True,
 )
-
-
-class FixAcceptHeaderMiddleware(BaseHTTPMiddleware):
-    async def dispatch(self, request: Request, call_next):
-        accept = request.headers.get("accept", "")
-        if not accept or accept.strip() == "*/*":
-            new_headers = [
-                (name, b"application/json, text/event-stream")
-                if name.lower() == b"accept"
-                else (name, value)
-                for name, value in request.scope["headers"]
-            ]
-            if not any(
-                name.lower() == b"accept" for name, _ in request.scope["headers"]
-            ):
-                new_headers.append((b"accept", b"application/json, text/event-stream"))
-            request.scope["headers"] = new_headers
-        return await call_next(request)
 
 
 # @mcp.resource("stats://graph")
@@ -176,11 +176,11 @@ def build_dsview_content(
 def get_content(content_id: int) -> DsviewContent:
     """Retrieve a stored content from its id"""
 
-    with Session(engine) as db_session:
+    with Session(db.engine) as db_session:
         input_content = db_session.get(InputContent, content_id)
 
         if input_content is None:
-            raise ValueError(f"Content id {content_id} was not found in database")
+            raise ToolError(f"Content id {content_id} was not found in database")
 
         extraction_result = db_session.get(ExtractionResult, content_id)
 
@@ -217,7 +217,7 @@ def query_content(
     Defaults to listing last ingested contents.
     """
 
-    with Session(engine) as db_session:
+    with Session(db.engine) as db_session:
         input_content_list = get_filtered_content(
             db_session,
             already_read,
@@ -246,11 +246,11 @@ def get_connected_contents(topic_id: int) -> DsviewContentList:
     Also usefull to iteratively explore the knowledge graph,
     while still getting in depth information about the nodes.
     """
-    with Session(engine) as db_session:
+    with Session(db.engine) as db_session:
         topic = db_session.get(ExtractionTopic, topic_id)
 
         if topic is None:
-            raise ValueError(f"Topic id {topic_id} was not found in database")
+            raise ToolError(f"Topic id {topic_id} was not found in database")
 
         contents = []
         for extraction_result in topic.extractions:
@@ -286,7 +286,7 @@ def _build_type_filter(
 
     unknown_types = set(types) - set(valid_types)
     if unknown_types:
-        raise ValueError(
+        raise ToolError(
             f"Unknown type(s) {sorted(unknown_types)}, expected one of {valid_types}"
         )
 
@@ -312,8 +312,8 @@ def search_content(
     used to get the last ingested contents.
     """
 
-    with Session(engine) as db_session:
-        extraction_index = get_extraction_index(get_ttl_hash(INDEX_TTL))
+    with Session(db.engine) as db_session:
+        extraction_index = get_extraction_index()
 
         filters = _build_type_filter(
             "content_type", types, list(extraction_config.content_types.values())
@@ -323,13 +323,13 @@ def search_content(
 
         contents = []
 
-        for content_id, row in result.iterrows():
+        for content_id in result.index:
             input_content = db_session.get(InputContent, content_id)
-            dsview_content = DsviewContent(**input_content.model_dump())
-            dsview_content.title = row["title"]
-            dsview_content.summary = row["summary"]
+            if input_content is None:  # deleted since the index was built
+                continue
 
-            contents.append(dsview_content)
+            extraction_result = db_session.get(ExtractionResult, content_id)
+            contents.append(build_dsview_content(input_content, extraction_result))
 
         return DsviewContentList(contents=contents)
 
@@ -361,11 +361,11 @@ def get_connected_topics(content_id: int) -> DsviewTopicList:
     Also usefull to iteratively explore the knowledge graph,
     while still getting in depth information about the nodes.
     """
-    with Session(engine) as db_session:
+    with Session(db.engine) as db_session:
         extraction_result = db_session.get(ExtractionResult, content_id)
 
         if extraction_result is None:
-            raise ValueError(
+            raise ToolError(
                 f"Content id {content_id} extraction result was not found in database"
             )
 
@@ -393,8 +393,8 @@ def search_topic(
     used to get the last ingested contents.
     """
 
-    with Session(engine) as db_session:
-        topics_index = get_topics_index(get_ttl_hash(INDEX_TTL))
+    with Session(db.engine) as db_session:
+        topics_index = get_topics_index()
 
         filters = _build_type_filter(
             "type", types, list(extraction_config.topic_categories.values())
@@ -404,8 +404,11 @@ def search_topic(
 
         topics = []
 
-        for topic_id, _ in result.iterrows():
+        for topic_id in result.index:
             topic = db_session.get(ExtractionTopic, topic_id)
+            if topic is None:  # deleted since the index was built
+                continue
+
             dsview_topic = DsviewTopic(**topic.model_dump(exclude=["embedding"]))
 
             topics.append(dsview_topic)
@@ -452,18 +455,19 @@ def explore_graph(
     Because it returns few information on the content
     of the nodes in the neighborhood, it should most of the time
     be used in combinaison with more in depth exploration.
-    For example using the `get_content` or `get_topic` tools
-    to get detailed information on the most relevant nodes
-    in the neighborhood (depending on the user query).
+    For example using the `get_content` tool on content nodes
+    or the `get_connected_contents` tool on topic nodes, to get
+    detailed information on the most relevant nodes in the
+    neighborhood (depending on the user query).
     """
-    graph = get_graph(get_ttl_hash(INDEX_TTL))
+    graph = get_graph()
 
-    results = get_node_neighborhood(
-        graph,
-        node_id,
-        node_kind,
-        radius=radius,
-    )
+    try:
+        results = get_node_neighborhood(graph, node_id, node_kind, radius=radius)
+    except ValueError as error:  # igraph: no such vertex
+        raise ToolError(
+            f"{node_kind.capitalize()} id {node_id} was not found in the graph"
+        ) from error
 
     nodes = []
 
@@ -490,7 +494,7 @@ def get_nodes_ranking(
     metric: Literal["betweenness", "degree", "pagerank"] = "betweenness",
     node_kind: Literal["content", "topic"] | None = None,
     limit: int = 20,
-):
+) -> NodeRanking:
     """
     Get a list of the most important nodes in the knowledge
     graph with regards to a graph metric. The default metric
@@ -511,7 +515,7 @@ def get_nodes_ranking(
     this setup it will surface the most mentionned topics, and can also
     be usefull to get an idea of important topics in the graph.
     """
-    graph = get_graph(get_ttl_hash(INDEX_TTL))
+    graph = get_graph()
 
     results = get_ranked_nodes(
         graph,
@@ -531,9 +535,24 @@ def get_nodes_ranking(
     return NodeRanking(nodes=nodes)
 
 
+def build_app() -> Starlette:
+    """Streamable HTTP app.
+
+    Requests with a `Host` header other than localhost or one listed in
+    `MCP_ALLOWED_HOSTS` (comma-separated) are refused.
+    """
+    extra_hosts = os.getenv("MCP_ALLOWED_HOSTS", "").split(",")
+    allowed_hosts = ["localhost:*", "127.0.0.1:*"]
+    allowed_hosts += [host.strip() for host in extra_hosts if host.strip()]
+
+    return mcp.streamable_http_app(
+        stateless_http=True,
+        json_response=True,
+        transport_security=TransportSecuritySettings(allowed_hosts=allowed_hosts),
+    )
+
+
 if __name__ == "__main__":
     import uvicorn
 
-    app = mcp.streamable_http_app()
-    app.add_middleware(FixAcceptHeaderMiddleware)
-    uvicorn.run(app, host="0.0.0.0", port=8000)
+    uvicorn.run(build_app(), host="0.0.0.0", port=8000)

@@ -77,6 +77,11 @@ class DuckDBIndex:
 
         return conn
 
+    def _fetch_df(self, query: str) -> pd.DataFrame:
+        # A DuckDB connection can't be shared between threads: one cursor per query
+        with self.conn.cursor() as cursor:
+            return cursor.execute(query).df()
+
     def _create_index_table(self):
         logger.info("Creating index table")
 
@@ -164,8 +169,7 @@ class DuckDBIndex:
         """
 
         return (
-            self.conn.execute(fts_query)
-            .df()
+            self._fetch_df(fts_query)
             .drop(columns=self.embedding_column)
             .set_index(self.id_column)
         )
@@ -193,7 +197,7 @@ class DuckDBIndex:
             WHERE {self.id_column} = '{row_id}';
         """
 
-        result = self.conn.execute(fts_query).df()
+        result = self._fetch_df(fts_query)
         if len(result) == 0 or pd.isna(result["fts_score"].iloc[0]):
             return 0.0
 
@@ -222,8 +226,7 @@ class DuckDBIndex:
         """
 
         return (
-            self.conn.execute(vss_query)
-            .df()
+            self._fetch_df(vss_query)
             .drop(columns=self.embedding_column)
             .set_index(self.id_column)
         )
@@ -253,7 +256,7 @@ class DuckDBIndex:
             WHERE {self.id_column} = '{row_id}';
         """
 
-        result = self.conn.execute(distance_query).df()
+        result = self._fetch_df(distance_query)
         if len(result) == 0:
             raise ValueError(f"Could not find ID {row_id} in the index")
 
@@ -367,7 +370,7 @@ class DuckDBIndex:
         count_query = (
             f"SELECT COUNT(*) as count FROM {self.index_table} WHERE {where_clause};"
         )
-        count_result = self.conn.execute(count_query).df()
+        count_result = self._fetch_df(count_query)
         rows_to_delete = int(count_result["count"].iloc[0])
 
         if rows_to_delete == 0:

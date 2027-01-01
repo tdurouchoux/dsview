@@ -183,6 +183,10 @@ Inside the cluster, use `http://dsview-mcp-service.<namespace>.svc.cluster.local
 doesn't go through the Ingress, so it needs no credentials and has no rate limit: **basic auth
 doesn't protect the server from other pods**.
 
+The server only answers to `localhost` and to the hosts listed in `MCP_ALLOWED_HOSTS`, set on
+the `dsview-mcp` Deployment: the public hostname and the in-cluster service name. Change it with
+the Ingress host or the namespace. Any other `Host` header gets a `421`.
+
 ---
 
 ## 4. Release a new version
@@ -281,6 +285,7 @@ kubectl delete secret -n "$NS" \
 | `permission denied for database` in `init_db` | It ran as `dsview` instead of `postgres` ([3.2](#32-create-the-tables)). |
 | Ingestion fails, tables not found | The tables were not created ([3.2](#32-create-the-tables)). |
 | 404, no address or TLS error on a URL | DNS, Ingress namespace or default certificate ([Target environment](#target-environment)). |
+| `421` from the MCP server | The hostname isn't in `MCP_ALLOWED_HOSTS`. Apply the manifests ([3.1](#31-apply-the-manifests)). |
 | `401` from the MCP server | The client sends no `Authorization` header, or a wrong one ([3.5](#35-connect-an-mcp-client)). |
 | `503` from a URL with basic auth | Its `basic-auth-dsview-*` secret is missing ([2.2](#22-basic-auth)), or the pod is down. On the MCP server, it can also be the rate limit. |
 | Digest not received | `DIGEST_*` keys are missing or wrong: check the logs of the last `dsview-digest` job. |
