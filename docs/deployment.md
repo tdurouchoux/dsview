@@ -10,7 +10,7 @@ only builds and publishes the Docker images.
 | Ingest API | `dsview-api`       | Deployment  | `dsview`      | `https://dsview-ingest.$ZONE` (basic auth) |
 | Dashboard  | `dsview-dashboard` | Deployment  | `dsview`      | `https://dsview-dashboard.$ZONE` (basic auth) |
 | Labelling  | `dsview-labels`    | Deployment  | `dsview`      | `https://dsview-labels.$ZONE` (basic auth) |
-| MCP server | `dsview-mcp`       | Deployment  | `dsview_ro`   | `https://dsview-mcp.$ZONE` (**no auth**) |
+| MCP server | `dsview-mcp`       | Deployment  | `dsview_ro`   | `https://dsview-mcp.$ZONE/mcp` (basic auth) |
 | Digest     | `dsview-digest`    | CronJob, Mon 13:30 UTC | `dsview_ro` | — |
 | Backup     | `postgres`, `aws-cli` | CronJob, daily 02:30 UTC | `postgres` | — |
 | PostgreSQL | `postgres:15-alpine` | StatefulSet, 10 Gi PVC | — | — |
@@ -78,10 +78,12 @@ kubectl create secret generic dsview-secret -n "$NS" --from-env-file=.env \
 
 ### 2.2 Basic auth
 
-The dashboard and labelling UI share the same secret. `htpasswd` prompts for the password:
+The dashboard and labelling UI share the same secret. `htpasswd` prompts for the password. Use a
+long random one for `mcp`, for example from `openssl rand -hex 24`: clients store it, nobody types it.
+An Ingress whose secret is missing doesn't serve any request.
 
 ```bash
-for name in ingest dashboard; do
+for name in ingest dashboard mcp; do
   htpasswd -n <username> | kubectl create secret generic "basic-auth-dsview-$name" \
     -n "$NS" --from-file=auth=/dev/stdin
 done
@@ -149,9 +151,37 @@ curl -u <username> "https://dsview-ingest.$ZONE/health"
 curl -u <username> -X POST "https://dsview-ingest.$ZONE/ingest" \
   -H "Content-Type: application/json" -d '{"link":"https://example.com/some-article"}'
 kubectl logs -n "$NS" deploy/dsview-api -f
+
+# Expect 401: the MCP server refuses anonymous requests
+curl -s -o /dev/null -w '%{http_code}\n' "https://dsview-mcp.$ZONE/mcp"
 ```
 
-Then open the dashboard and the labelling UI, and connect an MCP client to the MCP server.
+Then open the dashboard and the labelling UI, and connect an MCP client.
+
+### 3.5 Connect an MCP client
+
+Clients send the basic auth credentials in a fixed `Authorization` header. Build its value with:
+
+```bash
+echo "Basic $(printf '%s' '<username>:<password>' | base64 -w0)"
+```
+
+- **Claude Code**:
+  ```bash
+  claude mcp add --scope user --transport http dsview "https://dsview-mcp.$ZONE/mcp" \
+    --header "Authorization: Basic <base64 value>"
+  ```
+- **claude.ai**: add a custom connector with the URL `https://dsview-mcp.lab.sspcloud.fr/mcp`, and
+  an `authorization` request header set to the whole value, `Basic ` included. If the dialog asks
+  for an API key instead, send it as **Authorization (no prefix)**. The authentication of an
+  existing connector can't be edited: remove it and add it again, with the same name.
+
+The Ingress allows 5 requests per second per client IP, with short bursts above it. Beyond that it
+answers `503`.
+
+Inside the cluster, use `http://dsview-mcp-service.<namespace>.svc.cluster.local:8000/mcp`. It
+doesn't go through the Ingress, so it needs no credentials and has no rate limit: **basic auth
+doesn't protect the server from other pods**.
 
 ---
 
@@ -236,7 +266,7 @@ Run these commands from the repository root.
 kubectl delete -n "$NS" -f kubernetes/dsview_deployment.yaml \
   -f kubernetes/dsview_digest_cronjob.yaml -f kubernetes/dsview_backup_cronjob.yaml
 kubectl delete secret -n "$NS" \
-  dsview-secret basic-auth-dsview-ingest basic-auth-dsview-dashboard
+  dsview-secret basic-auth-dsview-ingest basic-auth-dsview-dashboard basic-auth-dsview-mcp
 ```
 
 ## 7. Troubleshooting
@@ -251,5 +281,7 @@ kubectl delete secret -n "$NS" \
 | `permission denied for database` in `init_db` | It ran as `dsview` instead of `postgres` ([3.2](#32-create-the-tables)). |
 | Ingestion fails, tables not found | The tables were not created ([3.2](#32-create-the-tables)). |
 | 404, no address or TLS error on a URL | DNS, Ingress namespace or default certificate ([Target environment](#target-environment)). |
+| `401` from the MCP server | The client sends no `Authorization` header, or a wrong one ([3.5](#35-connect-an-mcp-client)). |
+| `503` from a URL with basic auth | Its `basic-auth-dsview-*` secret is missing ([2.2](#22-basic-auth)), or the pod is down. On the MCP server, it can also be the rate limit. |
 | Digest not received | `DIGEST_*` keys are missing or wrong: check the logs of the last `dsview-digest` job. |
 | Backup fails with `InvalidAccessKeyId` or `AccessDenied` | The `AWS_*` keys are wrong, expired or too restricted ([2.1](#21-dsview-secret)). |
