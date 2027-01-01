@@ -91,6 +91,14 @@ mcp = [
 ]
 
 
+[tool.pytest.ini_options]
+# An explicit -m on the command line replaces this one, e.g. `pytest -m network`.
+addopts = "--strict-markers -m 'not llm and not network'"
+markers = [
+    "llm: makes live LLM calls, which cost money (and may fetch live URLs)",
+    "network: fetches live URLs, without any LLM call",
+]
+
 [tool.ruff]
 required-version = ">=0.16.4"
 extend-exclude = ["notebooks"]

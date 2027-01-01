@@ -16,6 +16,8 @@ from dsview.extraction.models.topics_extraction import (
     TopicsExtractor,
 )
 
+pytestmark = pytest.mark.llm
+
 TEST_URL = HttpUrl("https://fastapi.tiangolo.com/tutorial/testing")
 
 

@@ -204,6 +204,7 @@ def test_text_loader(tmp_path):
     pytest.skip("TextLoader is no longer supported")
 
 
+@pytest.mark.network
 def test_web_request_failure():
     content_loader = get_content_loader(
         HttpUrl("https://fastapi.tiangolo.com/tutorial/random")
@@ -213,6 +214,7 @@ def test_web_request_failure():
         content_loader.load()
 
 
+@pytest.mark.network
 def test_url_loader():
     content_loader = get_content_loader(
         HttpUrl("https://fastapi.tiangolo.com/tutorial/testing")
@@ -224,6 +226,7 @@ def test_url_loader():
     assert len(content_loader.content_links) > 0
 
 
+@pytest.mark.network
 def test_pdf_url_loader(tmp_path):
     content_loader = get_content_loader(
         HttpUrl(
@@ -238,6 +241,7 @@ def test_pdf_url_loader(tmp_path):
     assert len(content_loader.content.split(" ")) < 30_000
 
 
+@pytest.mark.network
 def test_youtube_content_loader():
     # "Me at the zoo" - the first YouTube video, has auto-captions, essentially
     # never disappears.
@@ -252,6 +256,7 @@ def test_youtube_content_loader():
     assert "Transcript:" in content_loader.content
 
 
+@pytest.mark.network
 def test_arxiv_content_loader_alphaxiv_overview():
     content_loader = get_content_loader(HttpUrl("https://arxiv.org/abs/2402.02716"))
 
@@ -261,6 +266,7 @@ def test_arxiv_content_loader_alphaxiv_overview():
     assert "##" in content_loader.content  # alphaXiv overview is markdown
 
 
+@pytest.mark.network
 def test_arxiv_content_loader_pdf_fallback(monkeypatch):
     monkeypatch.setattr(
         ArxivContentLoader, "_load_alphaxiv_overview", lambda self: False
@@ -299,6 +305,7 @@ def test_load_alphaxiv_overview_accepts_long_response(monkeypatch):
     assert content_loader.content.startswith("# Paper title")
 
 
+@pytest.mark.network
 def test_github_content_loader_readme():
     content_loader = get_content_loader(
         HttpUrl("https://github.com/huggingface/transformers")
@@ -310,6 +317,7 @@ def test_github_content_loader_readme():
     assert "<html" not in content_loader.content.lower()
 
 
+@pytest.mark.network
 def test_github_content_loader_directory_readme():
     content_loader = get_content_loader(
         HttpUrl("https://github.com/huggingface/transformers/tree/main/examples")
@@ -320,6 +328,7 @@ def test_github_content_loader_directory_readme():
     assert "<html" not in content_loader.content.lower()
 
 
+@pytest.mark.network
 def test_github_content_loader_fallback(monkeypatch):
     monkeypatch.setattr(GithubContentLoader, "_load_readme", lambda self: False)
 

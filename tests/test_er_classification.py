@@ -61,6 +61,7 @@ def test_format_topics(sample_topics):
     assert formatted["type_2"] == "Concept"
 
 
+@pytest.mark.llm
 def test_er_classifier_predict(sample_topics):
     """Test the predict method with similar topics (should suggest merge)."""
     classifier = ERClassifier()
@@ -78,6 +79,7 @@ def test_er_classifier_predict(sample_topics):
     # Note: The actual value depends on the LLM's response, so we just check the structure
 
 
+@pytest.mark.llm
 def test_er_classifier_predict_different_topics(sample_topics):
     """Test the predict method with different topics (should not suggest merge)."""
     classifier = ERClassifier()
@@ -93,6 +95,7 @@ def test_er_classifier_predict_different_topics(sample_topics):
     # Note: The actual value depends on the LLM's response
 
 
+@pytest.mark.llm
 def test_er_classifier_async_predict(sample_topics):
     """Test the async_predict method."""
     classifier = ERClassifier()
@@ -136,6 +139,7 @@ def test_er_result_model():
     assert result2.topic.name == "Original Topic"
 
 
+@pytest.mark.llm
 def test_er_classifier_with_real_world_examples():
     """Test with real-world topic examples that should definitely merge or not merge."""
     classifier = ERClassifier()
