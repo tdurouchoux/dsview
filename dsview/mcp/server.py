@@ -15,7 +15,7 @@ import igraph as ig
 from mcp.extensions.skills.server import Skills
 from mcp.server.caching import CacheHint
 from mcp.server.mcpserver import Icon, MCPServer
-from mcp.server.mcpserver.exceptions import ResourceNotFoundError, ToolError
+from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp_types import ToolAnnotations
 from pydantic import BaseModel, Field
@@ -110,7 +110,6 @@ mcp = MCPServer(
     cache_hints={
         "tools/list": LIST_CACHE_HINT,
         "resources/list": LIST_CACHE_HINT,
-        "resources/templates/list": LIST_CACHE_HINT,
     },
 )
 
@@ -176,39 +175,20 @@ def build_dsview_content(
     return dsview_content
 
 
-def load_content(content_id: int) -> DsviewContent | None:
-    with Session(db.engine) as db_session:
-        input_content = db_session.get(InputContent, content_id)
-
-        if input_content is None:
-            return None
-
-        extraction_result = db_session.get(ExtractionResult, content_id)
-
-        return build_dsview_content(input_content, extraction_result)
-
-
 @mcp.tool(annotations=READ_ONLY)
 def get_content(content_id: int) -> DsviewContent:
     """Content (paper, blog post, repository, course, ...) details: link, title,
     summary, tags and reading status, from its id."""
-    content = load_content(content_id)
 
-    if content is None:
-        raise ToolError(f"Content id {content_id} was not found in database")
+    with Session(db.engine) as db_session:
+        input_content = db_session.get(InputContent, content_id)
 
-    return content
+        if input_content is None:
+            raise ToolError(f"Content id {content_id} was not found in database")
 
+        extraction_result = db_session.get(ExtractionResult, content_id)
 
-@mcp.resource("content://{content_id}", mime_type="application/json")
-def content_resource(content_id: int) -> DsviewContent:
-    """Content of the knowledge base: paper, blog post, repository, course, ..."""
-    content = load_content(content_id)
-
-    if content is None:
-        raise ResourceNotFoundError(f"Content id {content_id} was not found")
-
-    return content
+        return build_dsview_content(input_content, extraction_result)
 
 
 class DsviewContentList(BaseModel):
@@ -372,18 +352,6 @@ def get_topic_types() -> str:
     """Retrieve all possible topic types"""
     types = list(extraction_config.topic_categories.values())
     return json.dumps(types)
-
-
-@mcp.resource("topic://{topic_id}", mime_type="application/json")
-def topic_resource(topic_id: int) -> DsviewTopic:
-    """Topic of the knowledge base: concept, tool, library, ..."""
-    with Session(db.engine) as db_session:
-        topic = db_session.get(ExtractionTopic, topic_id)
-
-        if topic is None:
-            raise ResourceNotFoundError(f"Topic id {topic_id} was not found")
-
-        return DsviewTopic(**topic.model_dump(exclude=["embedding"]))
 
 
 @mcp.tool(annotations=READ_ONLY)

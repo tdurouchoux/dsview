@@ -1,6 +1,5 @@
 """MCP tools, called through the SDK's in-memory client on a throwaway SQLite database."""
 
-import json
 import threading
 import time
 from datetime import date
@@ -10,7 +9,6 @@ import duckdb
 import numpy as np
 import pytest
 from mcp.client import Client
-from mcp.shared.exceptions import MCPError
 from pydantic import HttpUrl
 from sqlmodel import Session
 from starlette.testclient import TestClient
@@ -292,9 +290,7 @@ def test_every_tool_is_read_only():
     assert all(tool.annotations.read_only_hint for tool in tools)
 
 
-@pytest.mark.parametrize(
-    "method", ["list_tools", "list_resources", "list_resource_templates"]
-)
+@pytest.mark.parametrize("method", ["list_tools", "list_resources"])
 def test_lists_carry_a_cache_hint(method):
     async def run():
         async with Client(server.mcp) as client:
@@ -324,32 +320,3 @@ def test_explore_graph_rejects_a_limit_above_the_maximum(database):
     result = call_tool("explore_graph", node_id=1, node_kind="content", limit=201)
 
     assert result.is_error
-
-
-def read_resource(uri):
-    async def run():
-        async with Client(server.mcp) as client:
-            try:
-                return await client.read_resource(uri)
-            except MCPError as error:  # raised after the client has closed
-                return error
-
-    return anyio.run(run)
-
-
-@pytest.mark.parametrize(
-    "uri,key,value",
-    [("content://1", "title", "duckdb"), ("topic://1", "name", "duckdb")],
-)
-def test_contents_and_topics_are_resources(database, uri, key, value):
-    [resource] = read_resource(uri).contents
-
-    assert json.loads(resource.text)[key] == value
-
-
-@pytest.mark.parametrize("uri", ["content://999", "topic://999"])
-def test_missing_resource_is_not_found(database, uri):
-    error = read_resource(uri)
-
-    assert isinstance(error, MCPError)
-    assert "was not found" in error.message
