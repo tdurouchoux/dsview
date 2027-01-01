@@ -36,6 +36,13 @@ OLLAMA_MODEL_CONFIG = ModelConfig(
     token_limit=8_192,
 )
 
+OPENROUTER_MODEL_CONFIG = ModelConfig(
+    chat_model="openai/gpt-4o-mini",
+    embedding_model="openai/text-embedding-3-small",
+    provider=LLMProvider.OPENROUTER,
+    token_limit=128_000,
+)
+
 ANTHROPIC_MODEL_CONFIG = ModelConfig(
     chat_model="claude-3-5-haiku-20241022",
     provider=LLMProvider.ANTHROPIC,
@@ -74,6 +81,7 @@ def test_missing_api_key():
         OPENAI_MODEL_CONFIG,
         MISTRAL_MODEL_CONFIG,
         OLLAMA_MODEL_CONFIG,
+        OPENROUTER_MODEL_CONFIG,
         # ANTHROPIC_MODEL_CONFIG,
     ],
 )
@@ -96,6 +104,7 @@ def test_send_messages(model_config: ModelConfig):
         OPENAI_MODEL_CONFIG,
         MISTRAL_MODEL_CONFIG,
         OLLAMA_MODEL_CONFIG,
+        OPENROUTER_MODEL_CONFIG,
         # ANTHROPIC_MODEL_CONFIG,
     ],
 )
@@ -121,6 +130,7 @@ class Response(BaseModel):
         OPENAI_MODEL_CONFIG,
         MISTRAL_MODEL_CONFIG,
         OLLAMA_MODEL_CONFIG,
+        OPENROUTER_MODEL_CONFIG,
         # ANTHROPIC_MODEL_CONFIG,
     ],
 )
@@ -143,6 +153,7 @@ def test_send_messaged_structured(model_config: ModelConfig):
         OPENAI_MODEL_CONFIG,
         MISTRAL_MODEL_CONFIG,
         OLLAMA_MODEL_CONFIG,
+        OPENROUTER_MODEL_CONFIG,
         # ANTHROPIC_MODEL_CONFIG,
     ],
 )
@@ -166,6 +177,7 @@ def test_async_send_messaged_structured(model_config: ModelConfig):
     [
         OPENAI_MODEL_CONFIG,
         OLLAMA_MODEL_CONFIG,
+        OPENROUTER_MODEL_CONFIG,
     ],
 )
 def test_embed(model_config: ModelConfig):

@@ -7,9 +7,10 @@ from collections.abc import Callable
 from typing import Any
 
 import numpy as np
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 from tenacity import (
     retry,
+    retry_if_not_exception_type,
     stop_after_attempt,
     wait_random_exponential,
 )
@@ -35,13 +36,21 @@ def native_batch_disabled() -> bool:
     return bool(os.environ.get(DISABLE_NATIVE_BATCH_ENV_VAR))
 
 
-def retry_callback(retry_state):
-    # Only log for actual retries (attempt_number > 1)
-    if retry_state.attempt_number > 1:
-        logger.warning(
-            f"Retry {retry_state.attempt_number} for {retry_state.fn.__name__} "
-            f"due to {retry_state.outcome.exception() if retry_state.outcome else 'unknown error'}"
-        )
+def log_retry(retry_state):
+    logger.warning(
+        f"Attempt {retry_state.attempt_number} of {retry_state.fn.__name__} failed, "
+        f"retrying: {retry_state.outcome.exception()}"
+    )
+
+
+with_retry = retry(
+    wait=wait_random_exponential(multiplier=1, max=20),
+    stop=stop_after_attempt(8),
+    # e.g. a provider without an embedding API: retrying can't help
+    retry=retry_if_not_exception_type(NotImplementedError),
+    before_sleep=log_retry,
+    reraise=True,
+)
 
 
 class MissingAPIKey(Exception):
@@ -58,6 +67,28 @@ class ProviderConfigurationError(Exception):
             f"Model {model_name} was not found for provider {provider}, "
             f"encountered error : {error}"
         )
+
+
+class BatchJobFailed(Exception):
+    def __init__(self, job_id: str, status: str, reason: str | None = None) -> None:
+        message = f"Batch job {job_id} ended with status {status}."
+        super().__init__(message if reason is None else f"{message} {reason}")
+
+
+def parse_completion_content(
+    content: str | None, structured_output_class: type[BaseModel] | None = None
+) -> str | BaseModel | None:
+    """Text, or validated model, of one batch completion; None if unusable."""
+    if content is None or structured_output_class is None:
+        return content
+
+    try:
+        return structured_output_class.model_validate_json(content)
+    except ValidationError:
+        logger.warning(
+            f"Batch request returned invalid {structured_output_class.__name__} output."
+        )
+        return None
 
 
 class ModelProvider(ABC):
@@ -112,11 +143,7 @@ class ModelProvider(ABC):
     def _embed(self, input: str) -> np.ndarray:
         pass
 
-    @retry(
-        wait=wait_random_exponential(multiplier=1, max=20),
-        stop=stop_after_attempt(8),
-        retry=retry_callback,
-    )
+    @with_retry
     def embed(self, input: str) -> np.ndarray:
         return self._embed(input)
 
@@ -124,11 +151,7 @@ class ModelProvider(ABC):
     async def _async_embed(self, input: str) -> np.ndarray:
         pass
 
-    @retry(
-        wait=wait_random_exponential(multiplier=1, max=20),
-        stop=stop_after_attempt(8),
-        retry=retry_callback,
-    )
+    @with_retry
     async def async_embed(self, input: str) -> np.ndarray:
         return await self._async_embed(input)
 
@@ -140,11 +163,7 @@ class ModelProvider(ABC):
     ) -> str | BaseModel:
         pass
 
-    @retry(
-        wait=wait_random_exponential(multiplier=1, max=20),
-        stop=stop_after_attempt(8),
-        retry=retry_callback,
-    )
+    @with_retry
     def send_messages(
         self,
         messages: list[dict[str, str]],
@@ -160,11 +179,7 @@ class ModelProvider(ABC):
     ) -> str | BaseModel:
         pass
 
-    @retry(
-        wait=wait_random_exponential(multiplier=1, max=20),
-        stop=stop_after_attempt(8),
-        retry=retry_callback,
-    )
+    @with_retry
     async def async_send_messages(
         self,
         messages: list[dict[str, str]],

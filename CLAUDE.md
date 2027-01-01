@@ -65,6 +65,24 @@ Two things that are easy to get wrong:
 - `er` additionally takes `--sync` (bypass the provider batch API) and `--remove-descr`. Other
   tasks have no `--sync` flag; set `DSVIEW_DISABLE_NATIVE_BATCH=1` in the environment instead.
 
+**OpenRouter** (`provider: OPENROUTER`, key `OPENROUTER_API_KEY`) gives access to other vendors'
+models. Pin the host when comparing runs, as hosts differ in quantization and behaviour:
+
+```yaml
+model_config:
+  provider: OPENROUTER
+  chat_model: <vendor>/<model>
+  token_limit: 100000
+  model_specific_config:
+    temperature: 0
+    extra_body:                  # OpenRouter-only request fields
+      provider: {only: [<host>], allow_fallbacks: false}
+```
+
+Evals use its native batch API, which only some models support: for the others, use `--sync` (`er`)
+or `DSVIEW_DISABLE_NATIVE_BATCH=1` (which also makes the topics LLM judge synchronous). Batch
+accepts no routing preference besides `only` and `allow_fallbacks`.
+
 **Mistral's batch API is intermittently unreliable.** Evals default to it, and it periodically
 fails a whole run with `"No batch job matches the given query."` (404) shortly after submitting —
 observed several times in a single afternoon. It is transient, not a config error: a plain retry

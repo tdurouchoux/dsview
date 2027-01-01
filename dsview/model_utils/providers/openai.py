@@ -45,6 +45,11 @@ class OpenAIProvider(ModelProvider):
 
         return np.array(response.data[0].embedding)
 
+    def _request_kwargs(
+        self, structured_output_class: type[BaseModel] | None = None
+    ) -> dict:
+        return self.model_config.model_specific_config
+
     def _complete(
         self,
         messages: list[dict[str, str]],
@@ -55,7 +60,7 @@ class OpenAIProvider(ModelProvider):
                 model=self.model_config.chat_model,
                 messages=messages,
                 response_format=structured_output_class,
-                **self.model_config.model_specific_config,
+                **self._request_kwargs(structured_output_class),
             )
 
             return response.choices[0].message.parsed
@@ -64,7 +69,7 @@ class OpenAIProvider(ModelProvider):
             response = self.client.chat.completions.create(
                 model=self.model_config.chat_model,
                 messages=messages,
-                **self.model_config.model_specific_config,
+                **self._request_kwargs(),
             )
 
             return response.choices[0].message.content
@@ -79,7 +84,7 @@ class OpenAIProvider(ModelProvider):
                 model=self.model_config.chat_model,
                 messages=messages,
                 response_format=structured_output_class,
-                **self.model_config.model_specific_config,
+                **self._request_kwargs(structured_output_class),
             )
 
             return response.choices[0].message.parsed
@@ -88,7 +93,7 @@ class OpenAIProvider(ModelProvider):
             response = await self.async_client.chat.completions.create(
                 model=self.model_config.chat_model,
                 messages=messages,
-                **self.model_config.model_specific_config,
+                **self._request_kwargs(),
             )
 
             return response.choices[0].message.content
