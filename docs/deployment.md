@@ -176,6 +176,11 @@ echo "Basic $(printf '%s' '<username>:<password>' | base64 -w0)"
   for an API key instead, send it as **Authorization (no prefix)**. The authentication of an
   existing connector can't be edited: remove it and add it again, with the same name.
 
+The server also serves two [skills](https://claude.com/docs/connectors/building/skills), `search`
+and `explore` (in `dsview/mcp/skills/`). Claude Code lists them as `/dsview:search` and
+`/dsview:explore`; it needs a recent version, and Team and Enterprise organizations may have to
+turn MCP skills on. Disable any personal copy of the former `dsview-kb` skill once they load.
+
 The Ingress allows 5 requests per second per client IP, with short bursts above it. Beyond that it
 answers `503`.
 

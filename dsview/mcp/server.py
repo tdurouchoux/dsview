@@ -12,9 +12,12 @@ from pathlib import Path
 from typing import Annotated, Literal, TypeVar
 
 import igraph as ig
+from mcp.extensions.skills.server import Skills
+from mcp.server.caching import CacheHint
 from mcp.server.mcpserver import Icon, MCPServer
-from mcp.server.mcpserver.exceptions import ToolError
+from mcp.server.mcpserver.exceptions import ResourceNotFoundError, ToolError
 from mcp.server.transport_security import TransportSecuritySettings
+from mcp_types import ToolAnnotations
 from pydantic import BaseModel, Field
 from sqlmodel import Session
 from starlette.applications import Starlette
@@ -26,6 +29,10 @@ from dsview.db.schemas import ExtractionResult, ExtractionTopic, InputContent
 from dsview.graph import build_graph, get_node_neighborhood, get_ranked_nodes
 
 INDEX_TTL = 3_600
+SKILLS_DIR = Path(__file__).parent / "skills"
+# Lists only change with a deployment
+LIST_CACHE_HINT = CacheHint(ttl_ms=3_600_000)
+READ_ONLY = ToolAnnotations(read_only_hint=True)
 
 setup_logger(enable_logfire=True, service_name="dsview_mcp")
 
@@ -85,29 +92,26 @@ mcp = MCPServer(
     version=version("dsview"),
     icons=[icon],
     instructions="""
-        Provide tools for exploring a dsview vault, a custom
-        Data Science knowledge database managed by the user. It contains a curated
-        list of **contents** (research papers, online courses, blog
-        posts, github repositories, ...) and **topics** that are
-        extracted from them (Machine Learning concepts,
-        Development tools, libraries, ...). It serves also as a reading
-        list, storing information about what has been and should
-        be read.
+        Search and explore the user's data science knowledge base (dsview):
+        a curated vault of **contents** (research papers, online courses, blog
+        posts, github repositories, ...) and **topics** extracted from them
+        (machine learning concepts, development tools, libraries, ...). It is
+        also a reading list, storing what has been and should be read.
 
-        The database is structured as a graph of contents linked
-        to topics. It allows to navigate the knowledge graph and
-        explore adjacent information.
-
-        This is intented to be used in order to help the user
-        remind of relevant information about a subject or
-        help them during the ideation phase of a new project /
+        Use it to remind the user of what they know or have saved about a
+        subject, or to help them during the ideation phase of a new project or
         task.
 
-        Most times, this server will first be used to search
-        content or topics (based on fuzzy and semantic search), which
-        translates to finding a relevant nodes within the graph.
-        And then exploring their neighbors.
+        The database is a graph linking contents to topics. Most times, first
+        search contents or topics (fuzzy and semantic search) to find relevant
+        nodes, then explore their neighbors.
     """,
+    extensions=[Skills(SKILLS_DIR)],
+    cache_hints={
+        "tools/list": LIST_CACHE_HINT,
+        "resources/list": LIST_CACHE_HINT,
+        "resources/templates/list": LIST_CACHE_HINT,
+    },
 )
 
 
@@ -172,19 +176,39 @@ def build_dsview_content(
     return dsview_content
 
 
-@mcp.tool()
-def get_content(content_id: int) -> DsviewContent:
-    """Retrieve a stored content from its id"""
-
+def load_content(content_id: int) -> DsviewContent | None:
     with Session(db.engine) as db_session:
         input_content = db_session.get(InputContent, content_id)
 
         if input_content is None:
-            raise ToolError(f"Content id {content_id} was not found in database")
+            return None
 
         extraction_result = db_session.get(ExtractionResult, content_id)
 
         return build_dsview_content(input_content, extraction_result)
+
+
+@mcp.tool(annotations=READ_ONLY)
+def get_content(content_id: int) -> DsviewContent:
+    """Content (paper, blog post, repository, course, ...) details: link, title,
+    summary, tags and reading status, from its id."""
+    content = load_content(content_id)
+
+    if content is None:
+        raise ToolError(f"Content id {content_id} was not found in database")
+
+    return content
+
+
+@mcp.resource("content://{content_id}", mime_type="application/json")
+def content_resource(content_id: int) -> DsviewContent:
+    """Content of the knowledge base: paper, blog post, repository, course, ..."""
+    content = load_content(content_id)
+
+    if content is None:
+        raise ResourceNotFoundError(f"Content id {content_id} was not found")
+
+    return content
 
 
 class DsviewContentList(BaseModel):
@@ -196,7 +220,7 @@ class DsviewContentList(BaseModel):
 #     return
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 def query_content(
     already_read: bool | None = None,
     read_priority: int | None = None,
@@ -206,13 +230,10 @@ def query_content(
     limit: int = 20,
 ) -> DsviewContentList:
     """
-    Simple query method to retrieve contents, from
-    the metadata attached when a content is uploaded
-    to the knowledge base.
-
-    Usefull for simple search, for example to search
-    for the last uploaded contents, most relevant
-    contents, ...
+    List latest, unread, most relevant or by-source
+    contents (papers, blog posts, repositories, ...) of
+    the knowledge base, filtering on the metadata attached
+    when a content is uploaded.
 
     Defaults to listing last ingested contents.
     """
@@ -237,11 +258,11 @@ def query_content(
         return DsviewContentList(contents=contents)
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 def get_connected_contents(topic_id: int) -> DsviewContentList:
     """
-    Get in depth information about contents mentionning
-    this topic.
+    Contents (papers, blog posts, repositories, ...)
+    mentioning a topic, with in depth information.
 
     Also usefull to iteratively explore the knowledge graph,
     while still getting in depth information about the nodes.
@@ -295,14 +316,15 @@ def _build_type_filter(
 
 
 # ! I don't know if type value or keys are stored in db
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 def search_content(
     search_term: str,
     limit: int = 10,
     types: Annotated[list[str] | None, "Filter content by types"] = None,
 ) -> DsviewContentList:
     """
-    Search contents that are most closely related to the search term.
+    Search papers, blog posts, repositories, courses and other contents
+    of the knowledge base related to the search term.
     It is performed using semantic and fuzzy search on the title and
     summary of contents within the database. This is one of the two
     entrypoints in the knowledge graph.
@@ -352,11 +374,23 @@ def get_topic_types() -> str:
     return json.dumps(types)
 
 
-@mcp.tool()
+@mcp.resource("topic://{topic_id}", mime_type="application/json")
+def topic_resource(topic_id: int) -> DsviewTopic:
+    """Topic of the knowledge base: concept, tool, library, ..."""
+    with Session(db.engine) as db_session:
+        topic = db_session.get(ExtractionTopic, topic_id)
+
+        if topic is None:
+            raise ResourceNotFoundError(f"Topic id {topic_id} was not found")
+
+        return DsviewTopic(**topic.model_dump(exclude=["embedding"]))
+
+
+@mcp.tool(annotations=READ_ONLY)
 def get_connected_topics(content_id: int) -> DsviewTopicList:
     """
-    Get in depth information about topics mentionned in one
-    content.
+    Topics (concepts, tools, libraries) mentioned in one
+    content, with their description.
 
     Also usefull to iteratively explore the knowledge graph,
     while still getting in depth information about the nodes.
@@ -377,15 +411,15 @@ def get_connected_topics(content_id: int) -> DsviewTopicList:
         return DsviewTopicList(topics=topics)
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 def search_topic(
     search_term: str,
     limit: int = 10,
     types: Annotated[list[str] | None, "The type of topic to search for"] = None,
 ) -> DsviewTopicList:
     """
-    Search for topics in the knowledge graph. This is method
-    use both semantic and orthographic distance to find the
+    Search topics (concepts, tools, libraries) in the
+    knowledge graph. This method uses both semantic and orthographic distance to find the
     most relevant topics.
 
     Carefull the query index are updated only every hour, so it may
@@ -434,19 +468,24 @@ class NeighborNode(GraphNode):
 
 class Neighborhood(BaseModel):
     nodes: list[NeighborNode]
+    total_nodes: int = Field(description="Neighborhood size before truncation")
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 def explore_graph(
     node_id: int,
     node_kind: Literal["topic", "content"],
     radius: int = 3,
+    # At most 200, to stay under the result size limit of MCP clients
+    limit: Annotated[int, Field(ge=1, le=200)] = 100,
 ) -> Neighborhood:
     """
-    Explore the neighborhood of a node in the
-    knowledge graph. Handle both topics nodes and
-    content nodes. The output will contains a list
-    node and their distance to the origin node.
+    Explore related topics and contents: the neighborhood
+    of a node in the knowledge graph. Handle both topics
+    nodes and content nodes. The output contains a list of
+    nodes and their distance to the origin node, closest
+    and most connected first. Beyond `limit` nodes the list
+    is truncated, and `total_nodes` gives the full count.
 
     It is usefull to quickly deeply explore the
     neighborhood of a node and get a sense of the
@@ -469,16 +508,18 @@ def explore_graph(
             f"{node_kind.capitalize()} id {node_id} was not found in the graph"
         ) from error
 
+    results.sort(key=lambda result: (result[1], -result[0].degree()))
+
     nodes = []
 
-    for node, distance in results:
+    for node, distance in results[:limit]:
         node_attributes = node.attributes()
         node_attributes["id"] = node_attributes["name"].split("_")[1]
         node_attributes["distance"] = distance
 
         nodes.append(NeighborNode(**node_attributes))
 
-    return Neighborhood(nodes=nodes)
+    return Neighborhood(nodes=nodes, total_nodes=len(results))
 
 
 class RankedNode(GraphNode):
@@ -489,15 +530,15 @@ class NodeRanking(BaseModel):
     nodes: list[RankedNode]
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 def get_nodes_ranking(
     metric: Literal["betweenness", "degree", "pagerank"] = "betweenness",
     node_kind: Literal["content", "topic"] | None = None,
     limit: int = 20,
 ) -> NodeRanking:
     """
-    Get a list of the most important nodes in the knowledge
-    graph with regards to a graph metric. The default metric
+    Rank the most important, central or core topics and
+    contents of the knowledge graph with regards to a graph metric. The default metric
     is betweenesss centrality. The output will contain a list
     of node ordered based on the score attribute.
 

@@ -86,7 +86,7 @@ api = [
     "fastapi[standard]>=0.139.0",
 ]
 mcp = [
-    "mcp>=2.4.1,<3",
+    "mcp[skills]>=2.4.1,<3",
     "fastapi[standard]>=0.115.6",
 ]
 
