@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from functools import cache, partial
 from pathlib import Path
-from typing import TypeVar, cast
+from typing import Any, TypeVar, cast
 
 import yaml
 from dotenv import load_dotenv
@@ -50,6 +50,7 @@ class LLMProvider(str, Enum):
     MISTRAL = "mistral"
     ANTHROPIC = "anthropic"
     OLLAMA = "ollama"
+    OPENROUTER = "openrouter"
 
 
 class ModelType(Enum):
@@ -71,7 +72,7 @@ class ModelConfig:
     embedding_model: str | None = None
     provider: LLMProvider = LLMProvider.OPENAI
     token_limit: int = MISSING
-    model_specific_config: dict[str, int | str] | None = field(default_factory=dict)
+    model_specific_config: dict[str, Any] | None = field(default_factory=dict)
 
 
 @dataclass

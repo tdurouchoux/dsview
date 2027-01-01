@@ -18,6 +18,7 @@ LOGFIRE_ENVIRONMENT=development      # never `production`
 
 # LLM provider declared in config/model.yaml
 MISTRAL_API_KEY=...
+OPENROUTER_API_KEY=...               # only to evaluate OpenRouter models
 ```
 
 Set them in your shell (or your Onyxia service configuration), or in a `.env` file at the

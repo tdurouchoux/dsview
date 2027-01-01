@@ -5,7 +5,7 @@ from .model_provider import ModelProvider
 
 def get_model_provider(model_config: ModelConfig) -> ModelProvider:
     # Imported lazily, one provider at a time: each provider module imports its own SDK
-    # (anthropic/mistralai/openai/ollama) at module scope, so importing all four eagerly
+    # (anthropic/mistralai/openai/ollama) at module scope, so importing them all eagerly
     # here would require every SDK to be installed just to construct one provider.
     match model_config.provider:
         case LLMProvider.OPENAI:
@@ -24,3 +24,7 @@ def get_model_provider(model_config: ModelConfig) -> ModelProvider:
             from .providers.anthropic import AnthropicProvider
 
             return AnthropicProvider(model_config)
+        case LLMProvider.OPENROUTER:
+            from .providers.openrouter import OpenRouterProvider
+
+            return OpenRouterProvider(model_config)

@@ -7,11 +7,16 @@ from mistralai.client import Mistral
 from mistralai.client.models import File
 from mistralai.extra import response_format_from_pydantic_model
 from openinference.instrumentation.mistralai import MistralAIInstrumentor
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel
 
 from dsview.config import ModelConfig
 
-from ..model_provider import ModelProvider, native_batch_disabled
+from ..model_provider import (
+    BatchJobFailed,
+    ModelProvider,
+    native_batch_disabled,
+    parse_completion_content,
+)
 from ..observability import embedding_span
 
 logger = logging.getLogger(__name__)
@@ -22,11 +27,6 @@ MistralAIInstrumentor().instrument()
 STRUCTURED_OUTPUT_MAX_TOKENS = 10_000
 
 BATCH_RUNNING_STATUSES = ("QUEUED", "RUNNING", "CANCELLATION_REQUESTED")
-
-
-class BatchJobFailed(Exception):
-    def __init__(self, job_id: str, status: str) -> None:
-        super().__init__(f"Batch job {job_id} ended with status {status}.")
 
 
 class MistralProvider(ModelProvider):
@@ -147,20 +147,9 @@ class MistralProvider(ModelProvider):
                 continue
 
             content = response["body"]["choices"][0]["message"]["content"]
-            custom_id = int(entry["custom_id"])
-
-            if structured_output_class is None:
-                results[custom_id] = content
-            else:
-                try:
-                    results[custom_id] = structured_output_class.model_validate_json(
-                        content
-                    )
-                except ValidationError:
-                    logger.warning(
-                        f"Batch request {custom_id} returned invalid "
-                        f"{structured_output_class.__name__} output."
-                    )
+            results[int(entry["custom_id"])] = parse_completion_content(
+                content, structured_output_class
+            )
 
     def batch_send_messages(
         self,
