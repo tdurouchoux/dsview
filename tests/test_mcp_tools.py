@@ -142,6 +142,8 @@ def test_server_exposes_tools_and_resources():
     assert {str(resource.uri) for resource in resources} == {
         "config://content_types",
         "config://topic_types",
+        "skill://explore/SKILL.md",
+        "skill://search/SKILL.md",
     }
 
 
@@ -275,3 +277,46 @@ def test_only_allowed_hosts_are_served(host, status, monkeypatch):
         )
 
     assert response.status_code == status
+
+
+def test_every_tool_is_read_only():
+    async def run():
+        async with Client(server.mcp) as client:
+            return (await client.list_tools()).tools
+
+    tools = anyio.run(run)
+
+    assert tools
+    assert all(tool.annotations.read_only_hint for tool in tools)
+
+
+@pytest.mark.parametrize("method", ["list_tools", "list_resources"])
+def test_lists_carry_a_cache_hint(method):
+    async def run():
+        async with Client(server.mcp) as client:
+            return await getattr(client, method)()
+
+    assert anyio.run(run).ttl_ms == 3_600_000
+
+
+def test_explore_graph_keeps_the_closest_and_most_connected_nodes(database):
+    # A hub topic shared by the first two contents, besides their own topic
+    hub = ExtractionTopic(type="Tool", name="hub", description="hub", embedding=[0.0])
+    for content_id in (1, 2):
+        extraction = database.get(ExtractionResult, content_id)
+        extraction.topics.append(hub)
+    database.commit()
+
+    full = call_tool("explore_graph", node_id=1, node_kind="content")
+    bounded = call_tool("explore_graph", node_id=1, node_kind="content", limit=1)
+
+    assert full.structured_content["total_nodes"] == 4
+    assert bounded.structured_content["total_nodes"] == 4
+    [node] = bounded.structured_content["nodes"]
+    assert (node["label"], node["distance"]) == ("hub", 1)
+
+
+def test_explore_graph_rejects_a_limit_above_the_maximum(database):
+    result = call_tool("explore_graph", node_id=1, node_kind="content", limit=201)
+
+    assert result.is_error
