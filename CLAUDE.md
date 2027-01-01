@@ -12,8 +12,9 @@ uv sync                          # install (dev group included by default)
 uv sync --group dashboard        # marimo dashboards extras
 uv sync --group labels           # streamlit labelling extras
 
-pytest tests/test_config.py      # safe: no network, no LLM calls
-pytest                           # CAUTION: see "Testing" below before running the full suite
+pytest                           # free: skips the tests marked `llm` and `network`
+pytest -m network                # live URLs, no LLM call
+pytest -m llm                    # live LLM calls: costs money, ask first
 
 uvx ruff format . && uvx ruff check .   # formatting / linting (must be run via uvx)
 dsview --help                    # CLI (ingest, rebuild, backup, regen-vault, ...)
@@ -71,6 +72,36 @@ of the identical command usually succeeds. If it keeps failing, fall back to the
 (`--sync` for `er`, `DSVIEW_DISABLE_NATIVE_BATCH=1` otherwise), which is slower and forgoes the
 batch discount but is reliable. A failed run leaves a params-only MLflow run behind — see the
 duplicate-run-name note above before fetching artifacts by run name.
+
+## Environment variables
+
+The variables are documented in `docs/` (`development.md`, `deployment.md`), not here.
+
+**Never print the value of an environment variable.** These are prohibited, even piped into a filter
+(most are also denied in `.claude/settings.json`):
+
+- `env` and `printenv`, and `set`, `export`, `export -p` or `declare -p` used to list variables
+- `echo "$SOME_VARIABLE"`, or dumping `os.environ` from Python
+- reading `.env` or `/proc/*/environ` with any tool
+
+Use these instead, they never show a value:
+
+```bash
+compgen -e                                  # names of the variables that are set
+[ -n "${SOME_VARIABLE:-}" ] && echo set      # is this one set?
+```
+
+If a value is needed to go further, ask the user. If a secret is printed anyway, say so immediately
+so that it can be revoked.
+
+## Working agreements
+
+- **Ask before anything that costs money**: evaluations, the tests marked `llm`,
+  `dsview ingest` and `scripts/populate_dev_db.sh` all make paid LLM calls.
+- **Use `gh` for GitHub.** If it is not installed or not logged in, stop and ask the user to set it
+  up. Don't try any other way around it (API calls with a token, other credentials, ...).
+- Look for an existing issue before creating one, put `Closes #N` in the PR description, and state
+  in the PR what was not tested.
 
 ## Configuration is lazy — keep it that way
 
@@ -164,15 +195,20 @@ Evaluation is a first-class part of this project. Labelled ground truth lives **
 
 ## Testing — rules
 
-**The existing suite is not hermetic.** Know what each test file touches before running it:
+Plain `pytest` skips the live tests, through `addopts` in `pyproject.toml`:
 
-- `tests/test_extraction_models.py`, `test_llm_provider.py`, `test_er_classification.py`:
-  make **live LLM API calls** (cost money) and fetch **live URLs** (flaky). Don't run these to
-  "check nothing broke" after an unrelated change.
-- `tests/test_config.py`, `test_model_utils.py`, `test_content_loader.py`, `test_obsidian.py`:
-  mostly safe/local.
-- `tests/test_db.py` is **empty** — the DB layer, MCP tools, graph module, and evaluation logic
-  have no coverage. New work in those areas should come with tests.
+- `llm`: **live LLM API calls** (cost money), some also fetch live URLs. Don't run these to "check
+  nothing broke" after an unrelated change.
+- `network`: fetches **live URLs** (flaky), without any LLM call.
+
+An explicit `-m` replaces the default filter, so `pytest -m "not network"` **does** run the `llm`
+tests. Also note:
+
+- `tests/test_llm_provider.py` and some others need a provider API key to be set, even for tests that
+  make no call.
+- `tests/test_sqlite.py` lets DuckDB download its extensions on first use, and skips if it can't.
+- MCP tools, the graph module and evaluation logic are barely covered. New work in those areas
+  should come with tests.
 
 Rules for tests you write:
 
@@ -181,8 +217,7 @@ Rules for tests you write:
   pydantic models — easy to fabricate), and use a throwaway engine (SQLite in-memory works with
   SQLModel for most schema logic) or a fixture-scoped schema for DB tests.
 - If a test genuinely needs a live LLM or network, mark it (`@pytest.mark.llm` /
-  `@pytest.mark.network`) so the default `pytest` run stays free and offline. Prefer extending
-  this convention over adding more unmarked live tests.
+  `@pytest.mark.network`) so the default `pytest` run stays free.
 - Metric logic in `dsview/evaluation/` (precision/recall/AP computation, split assignment) is pure
   pandas — it is unit-testable without any LLM and is exactly where silent bugs hurt most. Test it
   with hand-built DataFrames.

@@ -66,6 +66,7 @@ def test_llm_model_user_prompt(llm_model_test):
     assert llm_model_test.user_prompt_template == TEST_USER_PROMPT
 
 
+@pytest.mark.llm
 def test_llm_model_predict(llm_model_test):
     response = llm_model_test.predict({"input": "Napoleon"})
 

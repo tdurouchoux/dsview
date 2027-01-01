@@ -67,6 +67,7 @@ def test_missing_api_key():
     OpenAIProvider.PROVIDER_API_KEY_NAME = "OPENAI_API_KEY"
 
 
+@pytest.mark.llm
 @pytest.mark.parametrize(
     "model_config",
     [
@@ -88,6 +89,7 @@ def test_send_messages(model_config: ModelConfig):
     assert isinstance(response, str)
 
 
+@pytest.mark.llm
 @pytest.mark.parametrize(
     "model_config",
     [
@@ -112,6 +114,7 @@ class Response(BaseModel):
     is_fine: bool
 
 
+@pytest.mark.llm
 @pytest.mark.parametrize(
     "model_config",
     [
@@ -133,6 +136,7 @@ def test_send_messaged_structured(model_config: ModelConfig):
     assert isinstance(response, Response)
 
 
+@pytest.mark.llm
 @pytest.mark.parametrize(
     "model_config",
     [
@@ -156,6 +160,7 @@ def test_async_send_messaged_structured(model_config: ModelConfig):
     assert isinstance(response, Response)
 
 
+@pytest.mark.llm
 @pytest.mark.parametrize(
     "model_config",
     [

@@ -1,6 +1,7 @@
 # Claude files
 .agents/
-.claude/
+.claude/*
+!.claude/settings.json
 skills-lock.json
 
 # backup directory
