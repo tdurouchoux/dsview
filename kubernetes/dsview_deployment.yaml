@@ -319,6 +319,11 @@ metadata:
     app: dsview
     component: mcp
   annotations:
+    nginx.ingress.kubernetes.io/auth-type: basic
+    nginx.ingress.kubernetes.io/auth-secret: basic-auth-dsview-mcp
+    nginx.ingress.kubernetes.io/auth-realm: "Authentication Required"
+    # Per client IP
+    nginx.ingress.kubernetes.io/limit-rps: "5"
     nginx.ingress.kubernetes.io/proxy-buffering: "off"
     nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
     nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
